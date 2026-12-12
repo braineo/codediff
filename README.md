@@ -12,19 +12,25 @@ make        # 编译 .elc 与 Rust release 动态模块
 make demo   # 启动独立示例（不读取个人配置）
 ```
 
-在 `init.el` 中启用：
+使用 `straight.el` 直接从 GitHub 安装：
 
 ```elisp
 (use-package codediff
-  :load-path "~/code/codediff"
+  :straight `(codediff :type git :host github :repo "roife/codediff"
+                       :files ("codediff*.el"
+                               ,(concat "native/target/release/"
+                                        (unless (eq system-type 'windows-nt) "lib")
+                                        "codediff_native" module-file-suffix))
+                       :pre-build ("cargo" "build" "--manifest-path" "native/Cargo.toml"
+                                   "--release" "--locked"))
   :custom
   (codediff-command-prefix "C-c v")  ; 可改为任意前缀，nil 表示禁用
   :config
-  (repeat-mode 1)                       ; 可选：按一次前缀即可连续操作
+  (repeat-mode 1)                    ; 可选：按一次前缀即可连续操作
   (codediff-ediff-mode 1))           ; 可选：接管 Ediff / Magit 视图
 ```
 
-> 更新并重新 `make` 后，若已有 Emacs 进程加载过旧版，请重启 Emacs。
+或使用本地源码目录（`:load-path "~/code/codediff"`，先运行 `make`）。更新并重新构建后，若已有 Emacs 进程加载过旧版，请重启 Emacs。
 
 ## 入口命令
 

@@ -93,13 +93,14 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
   (unless (featurep 'codediff-native)
     (unless (and (fboundp 'module-load) module-file-suffix)
       (user-error "This build of Emacs lacks dynamic module support"))
-    (let ((file (or codediff-module
-                    (expand-file-name
-                     (concat "native/target/release/"
-                             (unless (eq system-type 'windows-nt) "lib")
-                             "codediff_native" module-file-suffix)
-                     codediff--directory))))
-      (unless (file-readable-p file)
+    (let* ((lib (concat (unless (eq system-type 'windows-nt) "lib")
+                        "codediff_native" module-file-suffix))
+           (file (or codediff-module
+                     (seq-find #'file-readable-p
+                               (list (expand-file-name lib codediff--directory)
+                                     (expand-file-name (concat "native/target/release/" lib)
+                                                       codediff--directory))))))
+      (unless (and file (file-readable-p file))
         (user-error "Build codediff with make in %s" codediff--directory))
       (module-load file))))
 
