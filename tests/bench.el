@@ -1,0 +1,62 @@
+;;; bench.el --- Reproducible end-to-end cost samples -*- lexical-binding: t; -*-
+
+(require 'codediff)
+(codediff--load)
+(defvar codediff-bench--start nil)
+(defun codediff-bench--lap ()
+  (let ((now (float-time)))
+    (prog1 (* 1000 (- now (or codediff-bench--start now)))
+      (setq codediff-bench--start now))))
+
+(defun codediff-bench--one (count dense)
+  (let* ((a (generate-new-buffer " *vsd a*")) (b (generate-new-buffer " *vsd b*"))
+         (opts (codediff--options '(:timeout 0) t)) s)
+    (unwind-protect
+        (save-window-excursion
+          (dolist (buf (list a b))
+            (with-current-buffer buf
+              (dotimes (i count)
+                (insert (format "(print \"%06d:%s\")\n" i
+                                (if (and (eq buf b) (if dense (= (% i 4) 2) (= i (/ count 2))))
+                                    "new" "old"))))
+              (goto-char 1)
+              (emacs-lisp-mode)
+              (font-lock-mode 1)))
+          (let ((codediff--busy t))
+            (setq s (codediff-buffers a b))
+            (garbage-collect)
+            (codediff-bench--lap)
+            (let* ((x (codediff--snapshot a)) (y (codediff--snapshot b))
+                   (snapshot (codediff-bench--lap))
+                   (id (codediff-native-submit x y opts))
+                   (submit (codediff-bench--lap))
+                   (json (let (result)
+                           (while (not (setq result (codediff-native-poll id))) (sleep-for .001))
+                           result))
+                   (worker (codediff-bench--lap))
+                   (result (codediff--decode json))
+                   (decode (codediff-bench--lap)))
+              (setf (codediff--session-options s) opts
+                    (codediff--session-versions s) (codediff--versions s)
+                    (codediff--session-tickets s) (list result))
+              (codediff--poll s)
+              (let ((model (codediff-bench--lap)))
+                (codediff--update-view s)
+                (let ((paint (codediff-bench--lap)))
+                  (dolist (buf (list a b))
+                    (with-current-buffer buf (font-lock-ensure 1 (min 1600 (point-max)))))
+                  (princ (format "advanced %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %d\n"
+                                 count (length (codediff--session-hunks s))
+                                 (length json) snapshot submit worker decode model paint
+                                 (codediff-bench--lap) (length (codediff--session-overlays s))))))))
+          (codediff--detach s))
+      (kill-buffer a)
+      (kill-buffer b))))
+
+(princ "mode lines changes json_bytes snapshot_ms submit_ms worker_poll_ms parse_ms model_ms paint_ms fontify_ms overlays\n")
+(let ((codediff-timeout 0))
+  (codediff-compute "warm" "up")
+  (codediff-bench--one 1000 nil)
+  (codediff-bench--one 10000 nil)
+  (codediff-bench--one 100000 nil)
+  (codediff-bench--one 4000 t))

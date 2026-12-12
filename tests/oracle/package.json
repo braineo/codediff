@@ -1,0 +1,14 @@
+{
+  "name": "codediff-oracle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node compare.mjs",
+    "fetch": "node fetch.mjs"
+  },
+  "dependencies": {
+    "@vscode/diff": "0.0.2-176",
+    "esbuild": "0.28.2"
+  }
+}
