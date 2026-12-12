@@ -38,9 +38,10 @@
   (save-window-excursion
     (let* ((a (codediff-ctest--doc "1\na\n3\n4\nb\n6\n7\nc\n9\n"))
            (b (codediff-ctest--doc "1\nA\n3\n4\nB\n6\n7\nC\n9\n"))
-           (codediff-idle-delay 0)
+           (codediff--idle-delay 0)
            (codediff-timeout 0)
-           (codediff-comment-auto-load nil))
+           (codediff-comment-file (expand-file-name "nonexistent-review.json"
+                                                    temporary-file-directory)))
       (unwind-protect
           (progn
             (with-current-buffer b
@@ -98,9 +99,10 @@
     (let* ((a (codediff-ctest--doc "a\n"))
            (b (codediff-ctest--doc "b\n"))
            (orig-prefix codediff-command-prefix)
-           (codediff-idle-delay 0)
+           (codediff--idle-delay 0)
            (codediff-timeout 0)
-           (codediff-comment-auto-load nil))
+           (codediff-comment-file (expand-file-name "nonexistent-review.json"
+                                                    temporary-file-directory)))
       (unwind-protect
           (let ((s (codediff-ctest--wait (codediff-buffers a b))))
             (should (eq (key-binding (kbd "C-c v n")) #'codediff-next))
@@ -148,7 +150,7 @@
          (file-a (expand-file-name "a.txt" dir))
          (file-b (expand-file-name "b.txt" dir))
          (json-file (expand-file-name "review.json" dir))
-         (codediff-idle-delay 0)
+         (codediff--idle-delay 0)
          (codediff-timeout 0)
          (codediff-comment-file json-file)
          (codediff-comment-author "alice")
@@ -264,7 +266,7 @@
   (skip-unless (executable-find "git"))
   (let* ((repo (make-temp-file "vsd-git-" t))
          (file (expand-file-name "demo.txt" repo))
-         (codediff-idle-delay 0)
+         (codediff--idle-delay 0)
          (codediff-timeout 0)
          (codediff-comment-file nil)
          (codediff-comment-author "reviewer")

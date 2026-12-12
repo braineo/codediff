@@ -6,15 +6,9 @@
 
 (declare-function codediff--queue-scroll "codediff" (s))
 
-(defcustom codediff-scroll-through-gaps t
-  "Use the aligned row index to scroll through virtual lines.
-When nil, let Emacs skip the extra rows at a single buffer position."
-  :type 'boolean :group 'codediff)
-
 (defun codediff--line-across-gap (s w k distance)
   "Show point at DISTANCE from the top even inside virtual padding."
-  (when-let* ((codediff-scroll-through-gaps)
-              (view (codediff--session-viewports s))
+  (when-let* ((view (codediff--session-viewports s))
               ((codediff--session-gaps s))
               ((not (or (nth 2 view) (codediff--session-folded s))))
               (top (or (codediff--session-pending-top s) (car view)))
@@ -78,8 +72,7 @@ If the cache does not cover the path, leave the event to Emacs."
 
 (defun codediff--virtual-scroll (delta pixels)
   "Consume a signed DELTA only if this window crosses its own padding."
-  (when-let* ((codediff-scroll-through-gaps)
-              ((not codediff--busy))
+  (when-let* (((not codediff--busy))
               ((integerp delta)) ((/= delta 0))
               (s (codediff--current))
               (tiles (codediff--session-tiles s))

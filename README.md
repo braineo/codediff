@@ -99,7 +99,6 @@ make demo   # 启动独立示例（不读取个人配置）
 | `codediff-command-prefix` | `"C-c v"` | 命令前缀（`kbd` 字符串、键序列或 `nil`） |
 | `codediff-ignore-trim-whitespace` | `nil` | 忽略行首尾空白变化（仅影响显示，复制仍用原文） |
 | `codediff-compute-moves` | `nil` | 开启移动代码块检测 |
-| `codediff-extend-to-subwords` | `nil` | 字符高亮扩展到子词边界 |
 | `codediff-timeout` | `5000` | 单次计算超时毫秒数（`0` 不限时；超时后禁止块写入） |
 | `codediff-context` | `3` | 折叠未改动区时保留的上下文行数 |
 | `codediff-comment-file` | `nil` | 评论 JSON 路径或解析函数 |

@@ -77,9 +77,7 @@ console.error(`VS Code ${pkg.version} @ ${commit}`);
 
 const upstream = await import('data:text/javascript;base64,' +
   Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
-const computers = {
-  'advanced': new upstream.DefaultLinesDiffComputer(),
-};
+const computer = new upstream.DefaultLinesDiffComputer();
 
 function lines({ original: x, modified: y }) {
   return [x.startLineNumber - 1, x.endLineNumberExclusive - 1,
@@ -94,11 +92,11 @@ function model(lines) {
   };
 }
 
-export function official({ a, b, mode, ignore_trim, moves, subwords, timeout, ui }) {
+export function official({ a, b, ignore_trim, moves, subwords, timeout, ui }) {
   const first = a.split('\n'), second = b.split('\n');
   const x = model(first), y = model(second);
   const early = ui ? upstream.fastPath(x, y) : undefined;
-  const raw = early ?? computers[mode].computeDiff(first, second, {
+  const raw = early ?? computer.computeDiff(first, second, {
     ignoreTrimWhitespace: ignore_trim,
     computeMoves: moves,
     extendToSubwords: subwords,

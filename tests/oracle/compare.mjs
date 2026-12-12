@@ -7,7 +7,6 @@ import { boundaries, randomPairs, regressions, requests, timeLimitSample } from 
 
 const { values } = parseArgs({
   options: {
-    mode: { type: 'string' },
     module: { type: 'boolean' },
     editor: { type: 'boolean' },
     regressions: { type: 'boolean' },
@@ -17,8 +16,6 @@ const { values } = parseArgs({
     case: { type: 'string' },
   },
 });
-const allModes = ['advanced'];
-if (values.mode) assert(allModes.includes(values.mode));
 const seed = Number(values.seed);
 const count = Number(values.count);
 for (const n of [count, seed]) assert(Number.isSafeInteger(n) && n >= 0 && n < 2 ** 32);
@@ -66,12 +63,12 @@ function expectedIndex(text) {
   return { lines, high };
 }
 
-function compare(mode) {
+function compare() {
   const pairs = (values.regressions ? regressions : [...fixtures, ...boundaries, ...randomPairs(count, seed)])
     .filter(([name]) => !values.case || name === values.case);
   assert(pairs.length > 0, 'unknown case');
   let failed = 0, total = 0, moves = 0, editedMoves = 0;
-  const tests = [...requests(mode, pairs)];
+  const tests = [...requests(pairs)];
   if (values.editor) for (const { request } of tests) request.ui = true;
   for (let base = 0; base < tests.length; base += 256) {
     const batch = tests.slice(base, base + 256);
@@ -98,25 +95,23 @@ function compare(mode) {
     });
   }
   if (!values.case && !values.regressions) assert(editedMoves > 0, 'coverage must include non-empty move changes');
-  console.log(JSON.stringify({ mode, editor: !!values.editor, module: !!values.module,
+  console.log(JSON.stringify({ editor: !!values.editor, module: !!values.module,
     pairs: pairs.length, total, failed, moves, editedMoves }));
   if (failed) process.exitCode = 1;
 }
 
-for (const mode of values.mode ? [values.mode] : allModes) {
-  if (values['timeout-sample']) {
-    const request = timeLimitSample(mode);
-    if (values.editor) request.ui = true;
-    const expected = official(request);
-    const [actual] = run([request]);
-    if (values.editor) delete actual.index;
-    for (const result of [expected, actual]) {
-      assert.equal(typeof result.hit_timeout, 'boolean');
-      reconstruct(request, result);
-    }
-    console.log(JSON.stringify({ mode, timeout: 1, officialHit: expected.hit_timeout,
-      rustHit: actual.hit_timeout, equal: isDeepStrictEqual(actual, expected) }));
-  } else {
-    compare(mode);
+if (values['timeout-sample']) {
+  const request = timeLimitSample();
+  if (values.editor) request.ui = true;
+  const expected = official(request);
+  const [actual] = run([request]);
+  if (values.editor) delete actual.index;
+  for (const result of [expected, actual]) {
+    assert.equal(typeof result.hit_timeout, 'boolean');
+    reconstruct(request, result);
   }
+  console.log(JSON.stringify({ timeout: 1, officialHit: expected.hit_timeout,
+    rustHit: actual.hit_timeout, equal: isDeepStrictEqual(actual, expected) }));
+} else {
+  compare();
 }

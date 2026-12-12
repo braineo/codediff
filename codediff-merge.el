@@ -21,7 +21,7 @@
 (cl-defstruct (codediff-merge--state (:constructor codediff-merge--state-create))
   sources result blocks)
 
-(defconst codediff-merge--options '(:ignore_trim nil :moves nil :subwords nil :timeout 0))
+(defconst codediff-merge--options '(:ignore_trim nil :moves nil :timeout 0))
 
 (declare-function codediff-native-submit "codediff-native" (a b options))
 

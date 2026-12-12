@@ -23,19 +23,17 @@
   "Hide changes annotated as trim whitespace."
   :type 'boolean)
 (defcustom codediff-compute-moves nil "Detect and mark moved blocks." :type 'boolean)
-(defcustom codediff-extend-to-subwords nil "Extend inner changes to subwords." :type 'boolean)
 (defcustom codediff-timeout 5000
   "Diff time budget in milliseconds.  Zero requests an unlimited run."
   :type 'natnum)
-(defcustom codediff-idle-delay 0.16
-  "Quiet period after the most recent text change before a new snapshot."
-  :type 'number)
 (defcustom codediff-context 3 "Lines retained when folding equal runs." :type 'natnum)
-(defcustom codediff-inline-limit 200
-  "Maximum number of ghost lines per deleted block." :type 'natnum)
 (defcustom codediff-module nil
   "Absolute path to the module, or nil to use the local Cargo release build."
   :type '(choice (const nil) file))
+(defvar codediff--idle-delay 0.16
+  "Quiet period after the most recent text change before a new snapshot.")
+(defconst codediff--inline-limit 200
+  "Maximum number of ghost lines per deleted block.")
 (defvar codediff-command-map (make-sparse-keymap))
 (defvar codediff--keys-map (make-sparse-keymap))
 (defvar codediff--bound-prefix 'unset)
@@ -108,10 +106,8 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
   (cl-flet ((opt (name default)
               (if (plist-member options name) (plist-get options name) default)))
     (json-serialize
-     (list :mode (symbol-name (opt :mode 'advanced))
-           :ignore_trim (or (opt :ignore_trim codediff-ignore-trim-whitespace) :false)
+     (list :ignore_trim (or (opt :ignore_trim codediff-ignore-trim-whitespace) :false)
            :moves (or (opt :moves codediff-compute-moves) :false)
-           :subwords (or (opt :subwords codediff-extend-to-subwords) :false)
            :timeout (opt :timeout codediff-timeout)
            :ui (or ui :false)))))
 
@@ -122,11 +118,11 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
 
 (defun codediff-compute (original modified &optional options)
   "Synchronously compare LF strings ORIGINAL and MODIFIED.
-OPTIONS is a plist with :mode (a symbol), :ignore_trim, :moves,
-:subwords and :timeout (milliseconds).  Return :changes, :moves and
-:hit_timeout.  Each change has a :lines vector [A0 A1 B0 B1] and an
-:inner vector of such vectors.  Line numbers and UTF-16 offsets are
-zero based and end exclusive.  Interactive views use workers instead."
+OPTIONS is a plist with :ignore_trim, :moves and :timeout (milliseconds).
+Return :changes, :moves and :hit_timeout.  Each change has a :lines vector
+[A0 A1 B0 B1] and an :inner vector of such vectors.  Line numbers and UTF-16
+offsets are zero based and end exclusive.  Interactive views use workers
+instead."
   (codediff--load)
   (codediff--decode
    (codediff-native-compute original modified (codediff--options options))))
@@ -190,18 +186,17 @@ zero based and end exclusive.  Interactive views use workers instead."
   ;; when a timer fires in an unrelated buffer or a minibuffer.
   (with-current-buffer (cadr (codediff--active s))
     ;; Check the actual dynamic and buffer-local values on every visit.
-    ;; Serialize only when one of the four native options has changed.
+    ;; Serialize only when one of the three native options has changed.
     (let ((cache codediff--option-cache))
       (unless (and cache
                    (eq (aref cache 0) codediff-ignore-trim-whitespace)
                    (eq (aref cache 1) codediff-compute-moves)
-                   (eq (aref cache 2) codediff-extend-to-subwords)
-                   (eql (aref cache 3) codediff-timeout))
+                   (eql (aref cache 2) codediff-timeout))
         (setq codediff--option-cache
               (vector codediff-ignore-trim-whitespace
-                      codediff-compute-moves codediff-extend-to-subwords
-                      codediff-timeout (codediff--options nil t))))
-      (aref codediff--option-cache 4))))
+                      codediff-compute-moves codediff-timeout
+                      (codediff--options nil t))))
+      (aref codediff--option-cache 3))))
 
 (defun codediff--snapshot-current-p (s)
   "Check a live session without allocating another list of snapshots."
@@ -254,7 +249,7 @@ zero based and end exclusive.  Interactive views use workers instead."
     (codediff--cancel s)
     (codediff--clear s)
     (cl-incf (codediff--session-generation s))
-    (setf (codediff--session-deadline s) (+ (float-time) (if immediate 0 codediff-idle-delay))
+    (setf (codediff--session-deadline s) (+ (float-time) (if immediate 0 codediff--idle-delay))
           (codediff--session-versions s) nil (codediff--session-hunks s) nil
           (codediff--session-results s) nil (codediff--session-indices s) nil
           (codediff--session-timeout s) nil (codediff--session-error s) nil

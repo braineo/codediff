@@ -161,7 +161,7 @@
   (let* ((start (aref (codediff--hunk-starts h) 0))
          (end (aref (codediff--hunk-ends h) 0))
          (from (codediff--pos s 0 start))
-         (to (codediff--pos s 0 (min end (+ start codediff-inline-limit))))
+         (to (codediff--pos s 0 (min end (+ start codediff--inline-limit))))
          (stop (min to (+ from 32768))))
     (when (< start end)
       (with-current-buffer (car (codediff--active s))
@@ -189,11 +189,6 @@
                                         (codediff--prefix-label))
                                 'face 'shadow))))))))
 
-(defcustom codediff-pixel-alignment t
-  "Measure nearby rows in graphical frames to accommodate wraps and fonts.
-Plain line alignment is always used on text terminals and when folded."
-  :type 'boolean :group 'codediff)
-
 (defun codediff--text-height (w start end)
   ;; The display iterator starts at -vscroll, even for ranges many
   ;; rows below the viewport.  Cache whole heights, never the fraction
@@ -220,7 +215,7 @@ Plain line alignment is always used on text terminals and when folded."
 (defun codediff--balance-tile (s first tile)
   "Measure each new aligned row just once for the current window geometry."
   (let ((windows (codediff--session-windows s)))
-    (when (and codediff-pixel-alignment (display-graphic-p (window-frame (car windows))))
+    (when (display-graphic-p (window-frame (car windows)))
       (let ((heights (make-vector codediff--tile-size nil)))
         (setf (codediff--tile-heights tile) heights)
         (dotimes (i codediff--tile-size)
@@ -679,14 +674,9 @@ found even if a shorter move lies inside it.  Keep the wire order intact."
     (when (cdr (codediff--session-windows s))
       (codediff--refresh-gaps s top (1+ bottom) top))))
 
-(defun codediff--display-option (s)
-  (if (eq 'inline (codediff--session-layout s))
-      codediff-inline-limit
-    codediff-pixel-alignment))
-
 (defun codediff--render (s top states)
   (let* ((old (codediff--session-viewports s))
-         (shape (cons (codediff--display-option s) (mapcar #'cddr states)))
+         (shape (mapcar #'cddr states))
          (starts (mapcar #'car states)))
     (unless (equal shape (nth 1 old))
       (codediff--clear s)
@@ -826,7 +816,7 @@ Respect SOURCE's cursor.  Virtual scrolling moves all panes explicitly."
                     (cl-loop for w in windows for state in last
                              always (eq state (codediff--state w state)))))
          (pending (codediff--session-pending-top s)))
-    (unless (and (not pending) same (equal (codediff--display-option s) (car (nth 1 view))))
+    (unless (and (not pending) same)
       (unless (and pending same)
         (let ((source (codediff--moved s)))
           (if (and view (null source))

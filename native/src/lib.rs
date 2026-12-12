@@ -17,7 +17,6 @@ pub(crate) const MAX_ITEMS: usize = 4_194_304;
 #[derive(Default, Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
-    pub mode: Option<String>,
     pub moves: bool,
     pub subwords: bool,
     pub timeout: u32,
@@ -131,16 +130,14 @@ fn calculate(a: String, b: String, opts: Options, cancel: &AtomicBool) -> Result
         return Err("Comparison exceeds 32 Mi UTF-16 code units".into());
     }
     if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
-    let mut diff = match opts.mode.as_deref().unwrap_or("advanced") {
-        "advanced" if opts.ui && a16.is_empty() => {
-            let changes = (!b16.is_empty()).then(|| {
-                let count = 1 + b16.iter().filter(|&&x| x == 10).count();
-                Change { lines: [0, 1, 0, count], inner: vec![[0, 0, 0, b16.len()]] }
-            }).into_iter().collect();
-            Diff { changes, ..Diff::default() }
-        }
-        "advanced" => advanced::compute(&a16, &b16, &opts, cancel)?,
-        _ => return Err("unknown diff algorithm".into()),
+    let mut diff = if opts.ui && a16.is_empty() {
+        let changes = (!b16.is_empty()).then(|| {
+            let count = 1 + b16.iter().filter(|&&x| x == 10).count();
+            Change { lines: [0, 1, 0, count], inner: vec![[0, 0, 0, b16.len()]] }
+        }).into_iter().collect();
+        Diff { changes, ..Diff::default() }
+    } else {
+        advanced::compute(&a16, &b16, &opts, cancel)?
     };
     // diffEditorViewModel.normalizeRangeMapping includes the following LF
     // for pairs of complete lines. It does not rewrite moves or line ranges.
@@ -175,16 +172,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_advanced_and_rejects_wasm_mode() {
+    fn computes_diff_and_rejects_unknown_mode_field() {
         let cancel = AtomicBool::new(false);
         let ok = run("foo\n".into(), "food\n".into(), Options::default(), &cancel);
         assert!(ok.contains("\"changes\""), "unexpected output: {ok}");
-        let err = run(
-            "foo\n".into(),
-            "food\n".into(),
-            Options { mode: Some("advanced-wasm".into()), ..Options::default() },
-            &cancel,
-        );
-        assert!(err.contains("unknown diff algorithm"), "unexpected output: {err}");
+        assert!(serde_json::from_str::<Options>(r#"{"mode":"advanced"}"#).is_err());
     }
 }

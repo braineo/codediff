@@ -40,11 +40,6 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
   :type 'boolean
   :group 'codediff)
 
-(defcustom codediff-comment-auto-load t
-  "When non-nil, load existing comment JSON files when a session attaches."
-  :type 'boolean
-  :group 'codediff)
-
 (defface codediff-comment
   '((((class color) (min-colors 256) (background light))
      :background "#f6f8fa" :foreground "#24292f" :extend t)
@@ -321,8 +316,7 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
 
 (defun codediff-comment--poll (s)
   "Check for external modifications to S's comment JSON at most once per second."
-  (when-let* ((codediff-comment-auto-load)
-              (st (codediff--session-comments s))
+  (when-let* ((st (codediff--session-comments s))
               ((codediff-comment--state-file st))
               ((>= (- (float-time) (or (codediff-comment--state-check-time st) 0)) 1.0)))
     (when (ignore-errors (codediff-comment--load s))
@@ -554,11 +548,10 @@ When REBALANCE is non-nil, reset tile heights for side-by-side alignment."
 
 (defun codediff-comment--attach (s)
   "Initialize comment state for session S."
-  (when codediff-comment-auto-load
-    (ignore-errors
-      (when (codediff-comment--load s t)
-        (codediff-comment--render s)
-        (force-mode-line-update t)))))
+  (ignore-errors
+    (when (codediff-comment--load s t)
+      (codediff-comment--render s)
+      (force-mode-line-update t))))
 
 ;;;; Target selection & compose buffer
 

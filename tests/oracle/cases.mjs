@@ -67,23 +67,23 @@ export function* randomPairs(count, seed) {
   }
 }
 
-export function* requests(mode, pairs) {
+export function* requests(pairs) {
   for (const [name, a, b] of pairs) {
     for (const ignore_trim of [false, true]) {
       for (const moves of [false, true]) {
         for (const subwords of [false, true]) {
-          yield { name, request: { a, b, mode, ignore_trim, moves, subwords, timeout: 0 } };
+          yield { name, request: { a, b, ignore_trim, moves, subwords, timeout: 0 } };
         }
       }
     }
   }
 }
 
-export function timeLimitSample(mode) {
+export function timeLimitSample() {
   // Force expensive work even on a fast machine. The two clocks need not agree.
   const a = Array.from({ length: 1800 }, (_, i) => 'alpha ' + i).join('\n');
   const b = Array.from({ length: 1800 }, (_, i) => 'beta ' + i).join('\n');
-  return { a, b, mode, ignore_trim: false, moves: false, subwords: false, timeout: 1 };
+  return { a, b, ignore_trim: false, moves: false, subwords: false, timeout: 1 };
 }
 
 // Minimized and preserved failures from differential testing of the Rust port.
