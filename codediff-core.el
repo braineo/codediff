@@ -1,4 +1,4 @@
-;;; codediff-core.el --- Editable VS Code comparisons and merge for Emacs -*- lexical-binding: t; -*-
+;;; codediff-core.el --- Editable VS Code comparisons for Emacs -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.3
 ;; Package-Requires: ((emacs "29.1"))
@@ -26,12 +26,13 @@
 (defcustom codediff-timeout 5000
   "Diff time budget in milliseconds.  Zero requests an unlimited run."
   :type 'natnum)
+(defcustom codediff-idle-delay 0.25
+  "Quiet period in seconds after the most recent text change before recomputing."
+  :type 'number)
 (defcustom codediff-context 3 "Lines retained when folding equal runs." :type 'natnum)
 (defcustom codediff-module nil
   "Absolute path to the module, or nil to use the local Cargo release build."
   :type '(choice (const nil) file))
-(defvar codediff--idle-delay 0.16
-  "Quiet period after the most recent text change before a new snapshot.")
 (defconst codediff--inline-limit 200
   "Maximum number of ghost lines per deleted block.")
 (defvar codediff-command-map (make-sparse-keymap))
@@ -84,8 +85,6 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
 (declare-function codediff-native-cancel "codediff-native" (id))
 (declare-function codediff-native-compute "codediff-native" (a b options))
 (autoload 'codediff-ediff-mode "codediff-ediff" nil t)
-(autoload 'codediff-merge-files "codediff-merge" nil t)
-(autoload 'codediff-merge-buffers "codediff-merge" nil t)
 
 (defun codediff--load ()
   (unless (featurep 'codediff-native)
@@ -128,8 +127,8 @@ instead."
    (codediff-native-compute original modified (codediff--options options))))
 
 (cl-defstruct codediff--session
-  windows buffers owner layout merge comments config previous snapshot
-  (pair 0) active generation versions options deadline tickets results
+  windows buffers owner layout comments config previous snapshot
+  (pair 0) active versions options deadline tickets results
   indices hunks overlays folds folded viewports last error timeout
   pending-top tiles gaps gap-span
   (focus -1) (undo-log nil))
@@ -161,12 +160,11 @@ instead."
   (let ((active (codediff--active s)))
     (if (eq 'inline (codediff--session-layout s)) (cdr active) active)))
 
-(defun codediff--version (b)
-  (with-current-buffer b
-    (list b (buffer-chars-modified-tick) (point-min) (point-max))))
-
 (defun codediff--versions (s)
-  (mapcar #'codediff--version (codediff--active s)))
+  (mapcar (lambda (b)
+            (with-current-buffer b
+              (list b (buffer-chars-modified-tick) (point-min) (point-max))))
+          (codediff--active s)))
 
 (defun codediff--valid (s)
   (and (codediff--session-active s)
@@ -228,28 +226,16 @@ instead."
         (codediff--session-tiles s) nil (codediff--session-gaps s) nil
         (codediff--session-gap-span s) nil))
 
-(defun codediff--cancel-jobs (jobs)
-  (dolist (job jobs)
-    (when (integerp job) (codediff-native-cancel job))))
-
-(defun codediff--poll-jobs (jobs)
-  "Poll pending integer tickets in JOBS in place.  Return non-nil when all finish."
-  (cl-loop for tail on jobs for id = (car tail)
-           when (integerp id) do
-           (when-let* ((json (codediff-native-poll id)))
-             (setcar tail (codediff--decode json))))
-  (not (seq-some #'integerp jobs)))
-
 (defun codediff--cancel (s)
-  (codediff--cancel-jobs (codediff--session-tickets s))
+  (dolist (job (codediff--session-tickets s))
+    (when (integerp job) (codediff-native-cancel job)))
   (setf (codediff--session-tickets s) nil))
 
 (defun codediff--invalidate (s &optional immediate)
   (let ((had-hunks (codediff--session-hunks s)))
     (codediff--cancel s)
     (codediff--clear s)
-    (cl-incf (codediff--session-generation s))
-    (setf (codediff--session-deadline s) (+ (float-time) (if immediate 0 codediff--idle-delay))
+    (setf (codediff--session-deadline s) (+ (float-time) (if immediate 0 codediff-idle-delay))
           (codediff--session-versions s) nil (codediff--session-hunks s) nil
           (codediff--session-results s) nil (codediff--session-indices s) nil
           (codediff--session-timeout s) nil (codediff--session-error s) nil
@@ -338,7 +324,11 @@ protocol and inner coordinates stay unchanged."
 
 (defun codediff--poll (s)
   (let ((jobs (codediff--session-tickets s)))
-    (when (and (codediff--poll-jobs jobs) (codediff--fresh s))
+    (cl-loop for tail on jobs for id = (car tail)
+             when (integerp id) do
+             (when-let* ((json (codediff-native-poll id)))
+               (setcar tail (codediff--decode json))))
+    (when (and (not (seq-some #'integerp jobs)) (codediff--fresh s))
       (let ((indices (append (plist-get (car jobs) :index)
                              (when (cdr jobs) (list (aref (plist-get (cadr jobs) :index) 1))))))
         (setf (codediff--session-tickets s) nil

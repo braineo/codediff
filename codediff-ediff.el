@@ -20,14 +20,6 @@
 Leave custom split functions, merges and constrained frames alone."
   :type 'boolean :group 'codediff)
 
-(defcustom codediff-ediff-native-limit 65536
-  "Maximum combined character count for synchronous Ediff line setup.
-Zero disables the adapter.  It only handles two complete, LF-terminated
-text buffers with default diff options.  Ediff falls back to its usual
-backend on timeout, unsupported inputs and missing module.  The separate
-asynchronous view is independent of this limit."
-  :type 'natnum :group 'codediff)
-
 (defvar-local codediff-ediff--view nil
   "Attached diff session in this Ediff control buffer.")
 (defvar-local codediff-ediff--split nil)
@@ -59,15 +51,50 @@ asynchronous view is independent of this limit."
         ((= (1+ start) end) (number-to-string end))
         (t (format "%d,%d" (1+ start) end))))
 
+(defun codediff-ediff--lines (text)
+  "Split TEXT into a vector of physical lines, preserving each trailing LF."
+  (if (string-empty-p text)
+      []
+    (let ((pos 0) (len (length text)) lines)
+      (while (< pos len)
+        (let ((nl (string-search "\n" text pos)))
+          (if nl
+              (progn
+                (push (substring text pos (1+ nl)) lines)
+                (setq pos (1+ nl)))
+            (push (substring text pos len) lines)
+            (setq pos len))))
+      (vconcat (nreverse lines)))))
+
 (defun codediff-ediff--normal (a b changes)
   "Write A to B line CHANGES to a string for Ediff's normal diff parser.
 Reject ranges that cannot account for every non-identical line."
-  (let* ((left (vconcat (split-string a "\n")))
-         (right (vconcat (split-string b "\n")))
-         ;; The extra final line in VS Code carries no source character.
-         (na (1- (length left)))
-         (nb (1- (length right)))
+  (let* ((left (codediff-ediff--lines a))
+         (right (codediff-ediff--lines b))
+         (na (length left))
+         (nb (length right))
+         ;; VS Code counts a trailing empty line when the text is empty or LF-terminated.
+         (va (+ na (if (or (zerop na) (string-suffix-p "\n" a)) 1 0)))
+         (vb (+ nb (if (or (zerop nb) (string-suffix-p "\n" b)) 1 0)))
+         (hunks nil)
          (i 0) (j 0))
+    (seq-doseq (change (codediff--balanced changes va vb))
+      (pcase-let ((`[,x ,u ,y ,v] (plist-get change :lines)))
+        (unless (and (<= 0 x u va) (<= 0 y v vb))
+          (error "Incompatible diff range"))
+        (setq x (min x na) u (min u na) y (min y nb) v (min v nb))
+        ;; Include an adjacent last line whose trailing LF presence differs.
+        (while (and (> x 0) (> y 0)
+                    (not (equal (aref left (1- x)) (aref right (1- y)))))
+          (cl-decf x)
+          (cl-decf y))
+        (when (or (< x u) (< y v))
+          (if (and hunks (or (<= x (aref (car hunks) 1))
+                             (<= y (aref (car hunks) 3))))
+              (let ((prev (car hunks)))
+                (aset prev 1 (max (aref prev 1) u))
+                (aset prev 3 (max (aref prev 3) v)))
+            (push (vector x u y v) hunks)))))
     (cl-labels
         ((unchanged (x y)
            (unless (and (<= i x na) (<= j y nb) (= (- x i) (- y j)))
@@ -76,22 +103,24 @@ Reject ranges that cannot account for every non-identical line."
              (unless (equal (aref left i) (aref right j))
                (error "Missing diff range"))
              (cl-incf i)
-             (cl-incf j))))
+             (cl-incf j)))
+         (emit (prefix line)
+           (insert prefix line)
+           (unless (string-suffix-p "\n" line)
+             (insert "\n\\ No newline at end of file\n"))))
       (with-temp-buffer
-        (seq-doseq (change changes)
-          (pcase-let ((`[,x ,u ,y ,v] (plist-get change :lines)))
+        (dolist (hunk (nreverse hunks))
+          (pcase-let ((`[,x ,u ,y ,v] hunk))
             (unchanged x y)
-            (unless (and (<= x u na) (<= y v nb) (or (< x u) (< y v)))
-              (error "Unrepresentable diff at end of file"))
             (insert (codediff-ediff--range x u)
                     (cond ((= x u) "a") ((= y v) "d") (t "c"))
                     (codediff-ediff--range y v) "\n")
             (while (< i u)
-              (insert "< " (aref left i) "\n")
+              (emit "< " (aref left i))
               (cl-incf i))
             (when (and (< x u) (< y v)) (insert "---\n"))
             (while (< j v)
-              (insert "> " (aref right j) "\n")
+              (emit "> " (aref right j))
               (cl-incf j))))
         (unchanged na nb)
         (buffer-string)))))
@@ -104,19 +133,13 @@ Reject ranges that cannot account for every non-identical line."
              (equal ediff-diff-program "diff")
              (equal ediff-actual-diff-options "")
              (equal ediff-diff-options "")
-             (not (or ediff-ignore-case codediff-ignore-trim-whitespace))
-             (> codediff-ediff-native-limit 0)
-             (<= (+ (buffer-size ediff-buffer-A) (buffer-size ediff-buffer-B))
-                 codediff-ediff-native-limit))
-    (let ((a (codediff--snapshot ediff-buffer-A))
-          (b (codediff--snapshot ediff-buffer-B)))
-      (when (and (string-suffix-p "\n" a) (string-suffix-p "\n" b)
-                 (not (or (string-match-p "[\0\r]" a)
-                          (string-match-p "[\0\r]" b))))
-        (let ((result (codediff-compute a b '(:ignore_trim nil :timeout 100))))
-          (when (and (vectorp (plist-get result :changes))
-                     (not (plist-get result :hit_timeout)))
-            (codediff-ediff--normal a b (plist-get result :changes))))))))
+             (not (or ediff-ignore-case codediff-ignore-trim-whitespace)))
+    (let* ((a (codediff--snapshot ediff-buffer-A))
+           (b (codediff--snapshot ediff-buffer-B))
+           (result (codediff-compute a b '(:ignore_trim nil :moves nil))))
+      (when (and (vectorp (plist-get result :changes))
+                 (not (plist-get result :hit_timeout)))
+        (codediff-ediff--normal a b (plist-get result :changes))))))
 
 (defun codediff-ediff--regions (a b c)
   "Configure Ediff regions for files A, B and C using the real parser."

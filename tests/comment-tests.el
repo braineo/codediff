@@ -3,7 +3,6 @@
 (require 'ert)
 (require 'json)
 (require 'codediff)
-(require 'codediff-merge)
 
 (defun codediff-ctest--doc (text)
   (let ((buf (generate-new-buffer "vsd ctest")))
@@ -38,7 +37,7 @@
   (save-window-excursion
     (let* ((a (codediff-ctest--doc "1\na\n3\n4\nb\n6\n7\nc\n9\n"))
            (b (codediff-ctest--doc "1\nA\n3\n4\nB\n6\n7\nC\n9\n"))
-           (codediff--idle-delay 0)
+           (codediff-idle-delay 0)
            (codediff-timeout 0)
            (codediff-comment-file (expand-file-name "nonexistent-review.json"
                                                     temporary-file-directory)))
@@ -99,7 +98,7 @@
     (let* ((a (codediff-ctest--doc "a\n"))
            (b (codediff-ctest--doc "b\n"))
            (orig-prefix codediff-command-prefix)
-           (codediff--idle-delay 0)
+           (codediff-idle-delay 0)
            (codediff-timeout 0)
            (codediff-comment-file (expand-file-name "nonexistent-review.json"
                                                     temporary-file-directory)))
@@ -115,7 +114,6 @@
             (customize-set-variable 'codediff-command-prefix "C-c r")
             (should-not (key-binding (kbd "C-c v n")))
             (should (eq (key-binding (kbd "C-c r n")) #'codediff-next))
-            (should (eq (key-binding (kbd "C-c r m a")) #'codediff-merge-accept-base))
             (should (equal (codediff--prefix-label) "C-c r"))
             ;; Disabling prefix removes binding cleanly.
             (customize-set-variable 'codediff-command-prefix nil)
@@ -134,14 +132,6 @@
                            codediff-comment-toggle-resolve))
               (should (eq (get cmd 'repeat-map) 'codediff-repeat-map)))
             (should-not (get 'codediff-quit 'repeat-map))
-            (dolist (cmd '(codediff-merge-next-conflict
-                           codediff-merge-previous-conflict
-                           codediff-merge-accept-ours
-                           codediff-merge-accept-theirs
-                           codediff-merge-accept-both
-                           codediff-merge-accept-base
-                           codediff-merge-mark-resolved))
-              (should (eq (get cmd 'repeat-map) 'codediff-merge-repeat-map)))
             (ignore s)
             (codediff-quit))
         (customize-set-variable 'codediff-command-prefix orig-prefix)
@@ -154,7 +144,7 @@
          (file-a (expand-file-name "a.txt" dir))
          (file-b (expand-file-name "b.txt" dir))
          (json-file (expand-file-name "review.json" dir))
-         (codediff--idle-delay 0)
+         (codediff-idle-delay 0)
          (codediff-timeout 0)
          (codediff-comment-file json-file)
          (codediff-comment-author "alice")
@@ -285,7 +275,7 @@
   (skip-unless (executable-find "git"))
   (let* ((repo (make-temp-file "vsd-git-" t))
          (file (expand-file-name "demo.txt" repo))
-         (codediff--idle-delay 0)
+         (codediff-idle-delay 0)
          (codediff-timeout 0)
          (codediff-comment-file nil)
          (codediff-comment-author "reviewer")
@@ -306,7 +296,7 @@
                 (should (equal (file-truename (codediff-comment--state-file
                                                (codediff--session-comments s)))
                                (file-truename expected))))
-              ;; Comment on lines 5..6 (target1..target2).
+              ;; Comment on lines 5..6 (target1..target2); no Git blob field is written.
               (goto-char (point-min))
               (forward-line 4)
               (let ((mark-active t)
@@ -314,22 +304,41 @@
                 (set-mark (point))
                 (forward-line 2)
                 (codediff-comment-add "Watch target lines"))
-              ;; Insert 2 lines at the top of the file: lines 5..6 drift to 7..8, NOT outdated.
+              (should-not (gethash "blob" (aref (codediff-comment--comments s) 0)))
+              ;; Insert 2 lines at the top: overlay tracks lines 5..6 -> 7..8 in memory.
               (goto-char (point-min))
               (insert "new0\nnew1\n")
               (codediff-ctest--wait s)
               (let* ((c (aref (codediff-comment--comments s) 0))
-                     (loc (codediff-comment--locate s buf c)))
-                (should (equal loc '(7 8 nil))))
-              ;; Now modify line 7 (inside the commented range): becomes outdated!
-              (goto-char (point-min))
-              (forward-line 6)
-              (delete-region (point) (line-end-position))
-              (insert "target1-changed")
-              (codediff-ctest--wait s)
-              (let* ((c (aref (codediff-comment--comments s) 0))
-                     (loc (codediff-comment--locate s buf c)))
-                (should (eq (nth 2 loc) t)))
+                     (loc (codediff-comment--locate s buf c))
+                     (disk (codediff-comment--read-file
+                            (codediff-comment--state-file (codediff--session-comments s)))))
+                (should (equal loc '(7 8)))
+                ;; Disk JSON is untouched until buffer is saved.
+                (should (equal (gethash "lines" (aref disk 0)) [5 6])))
+              ;; In-line edit without changing line count keeps existing comment overlays.
+              (let ((before (copy-sequence
+                             (codediff-comment--state-overlays (codediff--session-comments s)))))
+                (goto-char (point-min))
+                (forward-line 6)
+                (delete-region (point) (line-end-position))
+                (insert "target1-changed")
+                (codediff-ctest--wait s)
+                (should (equal before
+                               (codediff-comment--state-overlays (codediff--session-comments s)))))
+              ;; Before reverting with unsaved drifted lines, warn the user.
+              (let (warned)
+                (cl-letf (((symbol-function 'message)
+                           (lambda (fmt &rest args)
+                             (setq warned (apply #'format fmt args)))))
+                  (codediff-comment--before-revert))
+                (should (and warned (string-match-p "unsaved drifted" warned))))
+              ;; Saving the buffer persists [7, 8] to JSON and clears drifted warning.
+              (save-buffer)
+              (let ((disk (codediff-comment--read-file
+                           (codediff-comment--state-file (codediff--session-comments s)))))
+                (should (equal (gethash "lines" (aref disk 0)) [7 8]))
+                (should-not (codediff-comment--drifted s buf)))
               (codediff-quit))))
       (dolist (s codediff--sessions) (codediff--detach s))
       (when (buffer-live-p buf)

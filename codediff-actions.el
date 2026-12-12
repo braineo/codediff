@@ -84,9 +84,6 @@ A zero-length run at the EOF sentinel takes no separator."
   (undo-boundary))
 
 (defun codediff--copy (s from to)
-  (when (codediff--session-merge s)
-    (user-error "Resolve the merge with %s m, or edit the result directly"
-                (codediff--prefix-label)))
   (when (codediff--session-timeout s) (user-error "Timed out. Increase the budget and refresh"))
   (let* ((h (codediff--at-point s))
          (data (codediff--text s h from))
@@ -159,7 +156,7 @@ A zero-length run at the EOF sentinel takes no separator."
 (defun codediff-help ()
   "Show comparison shortcuts."
   (interactive)
-  (message "%s   n/p next/prev   </> copy   y orig   u restore   l layout   | pair   f fold   j move   c/r/x/d/o/N/P comment   g refresh   m merge   q quit"
+  (message "%s   n/p next/prev   </> copy   y orig   u restore   l layout   | pair   f fold   j move   c/r/x/d/o/N/P comment   g refresh   q quit"
            (codediff--prefix-label)))
 
 (defvar codediff-repeat-map (make-sparse-keymap)

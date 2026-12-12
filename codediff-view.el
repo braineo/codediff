@@ -61,7 +61,6 @@
     (+ (codediff--origin s k) unit
        (- (codediff--upper high (- unit (if end 2 1)))))))
 
-(declare-function codediff-merge--pending "codediff-merge" (state))
 (declare-function codediff-comment--open-count "codediff-comment" (session buffer))
 
 (defun codediff--prior (s k line)
@@ -539,7 +538,6 @@ found even if a shorter move lies inside it.  Keep the wire order intact."
            (slot (or (cl-position buf all) k))
            (role (cond
                   ((eq 'inline (codediff--session-layout s)) "Inline")
-                  ((codediff--session-merge s) (aref ["Ours" "Result" "Theirs"] slot))
                   ((cddr all) (aref ["A" "B" "C"] slot))
                   (t (aref ["Orig" "Mod"] slot))))
            (hunks (codediff--session-hunks s))
@@ -555,14 +553,6 @@ found even if a shorter move lies inside it.  Keep the wire order intact."
               (let ((idx (codediff--hunk-index s k (window-point w))))
                 (format "%s/%d" (if idx (number-to-string (1+ idx)) "-")
                         (length hunks))))))
-           (merge-info
-            (when (and (codediff--session-merge s)
-                       (fboundp 'codediff-merge--pending))
-              (let ((pending (length (codediff-merge--pending
-                                      (codediff--session-merge s)))))
-                (if (> pending 0)
-                    (propertize (format " !%d" pending) 'face 'warning)
-                  (propertize " ✓" 'face 'success)))))
            (comment-info
             (when (fboundp 'codediff-comment--open-count)
               (let ((open (codediff-comment--open-count s buf)))
@@ -575,7 +565,6 @@ found even if a shorter move lies inside it.  Keep the wire order intact."
                          (propertize role 'face (if (zerop k) 'font-lock-constant-face
                                                   'font-lock-function-name-face))
                          " " status
-                         (or merge-info "")
                          (or comment-info "")
                          (or fold-info "")
                          "]")))

@@ -1,6 +1,6 @@
 # codediff.el
 
-在真实 Emacs buffer 中进行 VS Code 风格的代码对比、编辑、三方合并与行级评论。底层采用纯 Rust 移植的 VS Code `DefaultLinesDiffComputer`（`advanced`）算法，界面使用窗口限定 overlay，保留原有 major mode、LSP、xref、搜索与撤销历史；也可挂接到 Ediff，无缝兼容 Magit 与 Smerge。
+在真实 Emacs buffer 中进行 VS Code 风格的代码对比、编辑与行级评论。底层采用纯 Rust 移植的 VS Code `DefaultLinesDiffComputer`（`advanced`）算法，界面使用窗口限定 overlay，保留原有 major mode、LSP、xref、搜索与撤销历史；也可挂接到 Ediff，无缝兼容 Magit 与 Smerge。
 
 ## 构建与安装
 
@@ -39,20 +39,18 @@ make demo   # 启动独立示例（不读取个人配置）
 | `M-x codediff-files` / `codediff-buffers` | 比较两个文件或 buffer（含未保存修改）；加 `C-u` 直接打开单栏 |
 | `M-x codediff-current-file` | 比较磁盘已保存副本与当前 buffer 的未保存修改 |
 | `M-x codediff-files3` / `codediff-buffers3` | 三栏比较 A、B、C，以 B 为对齐基准 |
-| `M-x codediff-merge-files` / `codediff-merge-buffers` | 三方合并（ours、base、theirs → 独立 result）；加 `C-u` 省略祖先 |
-| `M-x codediff-merge-cancel` | 取消仍在后台计算的合并 |
 | `M-x codediff-ediff-mode` | 开关 Ediff 兼容模式（保留 Magit / Smerge 控制器与回写流程） |
 
 ## 视图与状态栏
 
-- **不占用 `header-line`**：所有状态显示在比较窗口的 `mode-line-process` 中，格式如 `[Mod 2/4 ◆1]`、`[Result 1/3 !2]`、`[Inline -/4 Fold]`，同一 buffer 在普通窗口中不显示。
-  - `2/4` 表示当前光标在第 2 处差异块（共 4 处）；`-/4` 表示在未改动区；`0/0` 表示无差异；`!N`/`✓` 表示合并未解决冲突；`◆N` 表示未解决评论数。
+- **不占用 `header-line`**：所有状态显示在比较窗口的 `mode-line-process` 中，格式如 `[Mod 2/4 ◆1]`、`[Inline -/4 Fold]`，同一 buffer 在普通窗口中不显示。
+  - `2/4` 表示当前光标在第 2 处差异块（共 4 处）；`-/4` 表示在未改动区；`0/0` 表示无差异；`◆N` 表示未解决评论数。
 - **直接滚动**：双栏/三栏支持鼠标滚轮、触控板像素滚动及 `C-n`/`C-p` 首帧同步，短栏可顺滑滚过虚拟空白。
 - **单栏编辑**：直接编辑右侧原文，红色删除块以虚拟 overlay 显示在上方，不会写进文件。
 
 ## 按键操作
 
-以下命令仅在比较窗口内生效，默认前缀为 `C-c v`（可通过 `setopt codediff-command-prefix` 即时更换）。开启 `(repeat-mode 1)` 后，带 `✓` 的键只需按一次前缀即可连续按（例如 `C-c v n n > n`、`C-c v m n o n t`）。
+以下命令仅在比较窗口内生效，默认前缀为 `C-c v`（可通过 `setopt codediff-command-prefix` 即时更换）。开启 `(repeat-mode 1)` 后，带 `✓` 的键只需按一次前缀即可连续按（例如 `C-c v n n > n`）。
 
 | 前缀后按键 | 功能 | `repeat` |
 | --- | --- | :---: |
@@ -66,9 +64,6 @@ make demo   # 启动独立示例（不读取个人配置）
 | `x` / `d` | 解决或重开当前评论线程 / 删除当前评论线程 | `x` |
 | `o` / `C-u o` | 折叠或展开当前评论线程 / 全部评论线程 | ✓ |
 | `N` / `P` | 跳到下一条 / 上一条评论线程 | ✓ |
-| `m n` / `m p` | 合并模式：跳到下一处 / 上一处未解决冲突 | ✓ |
-| `m o` / `m t` / `m b` / `m a` | 合并模式：接受 ours / theirs / 两者 / 祖先（支持正常 undo/redo） | ✓ |
-| `m r` / `m s` | 合并模式：确认手工解决 / 校验后另存结果（不覆盖输入文件） | `m r` |
 
 ## 评论与 JSON 持久化
 
@@ -80,7 +75,6 @@ make demo   # 启动独立示例（不读取个人配置）
     "id": "5b9f51",
     "path": "src/a.rs",
     "lines": [33, 33],
-    "blob": "<git blob sha1，仅 Git 仓库内写入>",
     "author": "roife",
     "body": "test"
   }
@@ -88,7 +82,7 @@ make demo   # 启动独立示例（不读取个人配置）
 ```
 
 - **存储位置**：Git 仓库默认存放在共享 `<git-common-dir>/review/<branch>.json`（不污染工作树、跨 worktree 共享）；非 Git 目录默认存放在 `.codediff-review.json`；也可通过 `codediff-comment-file` 自定义路径或函数。首次添加评论时才会创建文件。
-- **按需字段**：`replies` 仅在有回复时写入，`resolved` 仅在已解决时写入 `true`，`blob` 仅在 Git 仓库内写入（用于行号漂移追踪与 `[outdated]` 判定）。
+- **按需字段与行号跟踪**：`replies` 仅在有回复时写入，`resolved` 仅在已解决时写入 `true`。编辑 buffer 时通过 Emacs overlay 自动跟随行号变化，保存文件时同步回写 `lines` 到 JSON；若存在未落盘的漂移行号，在 `revert-buffer` / `auto-revert` 前会给出提醒。
 - **人机（Agent）并发协作**：写盘采用“写前检查 mtime 并合并外部改动 + 临时文件原子替换”，保留所有未知字段，后台每秒检测外部更新（`g` 可立即重载），外部 Agent 可直接通过 `jq` 读写。
 
 ## 常用配置项
@@ -99,6 +93,7 @@ make demo   # 启动独立示例（不读取个人配置）
 | `codediff-ignore-trim-whitespace` | `nil` | 忽略行首尾空白变化（仅影响显示，复制仍用原文） |
 | `codediff-compute-moves` | `nil` | 开启移动代码块检测 |
 | `codediff-timeout` | `5000` | 单次计算超时毫秒数（`0` 不限时；超时后禁止块写入） |
+| `codediff-idle-delay` | `0.25` | 文本改动后延迟重算差异的防抖秒数 |
 | `codediff-context` | `3` | 折叠未改动区时保留的上下文行数 |
 | `codediff-comment-file` | `nil` | 评论 JSON 路径或解析函数 |
 | `codediff-comment-author` | `nil` | 评论作者名（默认取 Git `user.name` 或系统用户名） |
@@ -109,11 +104,8 @@ make demo   # 启动独立示例（不读取个人配置）
 ## 测试
 
 ```sh
-make test               # Rust 单元测试 + 字节编译 + ERT
-make test-gui           # GUI 坐标对齐检查
-make test-scroll        # 首帧滚动同步检查
-make test-direct-scroll # 正文与 Ediff 直接滚动检查
-make test-short-scroll  # 短栏跨空白精细滚动检查
+make test      # Rust 单元测试 + 字节编译 + ERT
+make test-gui  # GUI 坐标对齐与滚动检查
 ```
 
 ## 许可

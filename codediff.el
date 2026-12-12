@@ -1,4 +1,4 @@
-;;; codediff.el --- Editable VS Code comparisons and merge for Emacs -*- lexical-binding: t; -*-
+;;; codediff.el --- Editable VS Code comparisons for Emacs -*- lexical-binding: t; -*-
 
 ;; Version: 0.1.3
 ;; Package-Requires: ((emacs "29.1"))
@@ -20,7 +20,6 @@
 (require 'codediff-comment)
 
 (declare-function ediff-quit "ediff-util" (arg))
-(declare-function codediff-merge--detach "codediff-merge" (session))
 
 (defvar codediff--scroll-timer nil)
 (defvar codediff--scroll-queue nil)
@@ -68,7 +67,7 @@
     (codediff--poll s)
     ;; Use the completed snapshot on this turn, without another timer tick.
     (when (codediff--session-hunks s)
-      (codediff-comment--render s)
+      (codediff-comment--sync s)
       (codediff--update-view s)))
    ((codediff--session-hunks s)
     (codediff-comment--poll s)
@@ -95,6 +94,7 @@
   (interactive)
   (let ((s (codediff--get)))
     (ignore-errors (codediff-comment--load s t))
+    (codediff-comment--clear s)
     (codediff--invalidate s t)))
 
 (defun codediff--killed ()
@@ -103,6 +103,7 @@
       (codediff--detach s))))
 
 (defun codediff--unbind-windows (s)
+  (codediff-comment--sync-positions s)
   (codediff-comment--clear s)
   (dolist (w (codediff--session-windows s))
     (when (and (windowp w) (eq s (window-parameter w 'codediff-session)))
@@ -114,6 +115,8 @@
     (pre-redisplay-functions . codediff--before-display)
     (window-scroll-functions . codediff--scroll-notice)
     (after-change-functions . codediff--changed)
+    (after-save-hook . codediff-comment--after-save)
+    (before-revert-hook . codediff-comment--before-revert)
     (kill-buffer-hook . codediff--killed)
     (change-major-mode-hook . codediff--killed)))
 
@@ -143,8 +146,6 @@
     (codediff--clear s)
     (codediff-comment--clear s)
     (codediff--unbind-windows s)
-    (when (and (codediff--session-merge s) (fboundp 'codediff-merge--detach))
-      (codediff-merge--detach s))
     (dolist (b (codediff--session-buffers s))
       (when (and (buffer-live-p b) (not (codediff--buffer-used-p b)))
         (codediff--set-buffer-hooks b nil)))
@@ -181,7 +182,7 @@
   (let ((s (make-codediff--session
             :owner owner :buffers (append (when inline-original (list inline-original))
                                           (mapcar #'window-buffer windows))
-            :generation 0 :active t
+            :active t
             :layout (cond (inline-original 'inline) ((cddr windows) 'three) (t 'side)))))
     (push s codediff--sessions)
     (codediff--bind-windows s windows)

@@ -2,5 +2,3 @@
 *.eln
 .DS_Store
 /native/target/
-/tests/oracle/node_modules/
-/tests/oracle/.cache/

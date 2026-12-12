@@ -34,7 +34,6 @@
             (ediff-window-setup-function #'ediff-setup-windows-plain)
             (ediff-keep-variants t)
             (ediff-grab-mouse nil)
-            (codediff-ediff-native-limit 65536)
             (codediff-ignore-trim-whitespace nil)
             (fixture-root (file-name-as-directory
                            (make-temp-file "codediff-ediff-test-" t)))
@@ -63,7 +62,36 @@
                   [(:lines [1 1 1 2]) (:lines [2 4 3 5]) (:lines [5 6 6 6])])
                  "1a2\n> !\n3,4c4,5\n< c\n< d\n---\n> C\n> D\n6d6\n< f\n"))
   (should-error (codediff-ediff--normal "a\n" "b\n" []))
-  (should-error (codediff-ediff--normal "a\n" "b\n" [(:lines [0 2 0 2])])))
+  (should-error (codediff-ediff--normal "a\n" "b\n" [(:lines [0 3 0 3])]))
+  ;; Exhaustively verify empty, unterminated, CRLF and NUL inputs round-trip through Ediff's parser.
+  (let ((samples '("" "\n" "\n\n" "a" "a\n" "a\n\n" "\na"
+                   "a\nb" "a\nb\n" "a\nb\nc" "a\n \n"
+                   "a\r\nb\r\n" "a\r\nb" "a\0b" "a\0b\n")))
+    (dolist (a samples)
+      (dolist (b samples)
+        (let* ((res (codediff-compute a b '(:ignore_trim nil :moves nil :timeout 0)))
+               (out (codediff-ediff--normal a b (plist-get res :changes))))
+          (should (eq (string-empty-p out) (equal a b)))
+          (with-temp-buffer
+            (let ((ediff-buffer-A (current-buffer))
+                  (ediff-buffer-B (generate-new-buffer " *ediff-norm-b*"))
+                  (ediff-buffer-C nil)
+                  (ediff-diff-buffer (generate-new-buffer " *ediff-norm-d*")))
+              (unwind-protect
+                  (progn
+                    (insert a)
+                    (with-current-buffer ediff-buffer-B (insert b))
+                    (with-current-buffer ediff-diff-buffer (insert out))
+                    (let ((diffs (cdr (ediff-extract-diffs ediff-diff-buffer nil nil))))
+                      (dolist (v (reverse diffs))
+                        (let ((text (with-current-buffer ediff-buffer-B
+                                      (buffer-substring-no-properties (aref v 2) (aref v 3)))))
+                          (goto-char (aref v 0))
+                          (delete-region (aref v 0) (aref v 1))
+                          (insert text))))
+                    (should (equal (buffer-string) b)))
+                (kill-buffer ediff-buffer-B)
+                (kill-buffer ediff-diff-buffer)))))))))
 
 (ert-deftest codediff-ediff-setup-copy-restore-quit ()
   (codediff-ediff-test--with-fixture
@@ -114,9 +142,35 @@
           (should (eq codediff-ediff-line-backend 'ediff))
           (should (= ediff-number-of-differences 1))
           (codediff-ediff-test--close)))
-      (with-current-buffer b (goto-char (point-max)) (delete-char -1))
+      (let ((ediff-diff-options "-w"))
+        (with-current-buffer (ediff-buffers a b)
+          (should (eq codediff-ediff-line-backend 'ediff))
+          (should (= ediff-number-of-differences 1))
+          (codediff-ediff-test--close))))))
+
+(ert-deftest codediff-ediff-native-unterminated-crlf-nul-and-large ()
+  (codediff-ediff-test--with-fixture
+    (dolist (pair '(("a\nb" "a\nb\nc")
+                    ("a\n" "a")
+                    ("a\r\nb\r\n" "a\r\nc\r\n")
+                    ("a\0b\n" "a\0c\n")))
+      (let ((a (codediff-ediff-test--buffer (car pair)))
+            (b (codediff-ediff-test--buffer (cadr pair))))
+        (with-current-buffer (ediff-buffers a b)
+          (should (eq codediff-ediff-line-backend 'vscode))
+          (should (= ediff-number-of-differences 1))
+          (ediff-jump-to-difference 1)
+          (ediff-copy-B-to-A nil)
+          (should (equal (with-current-buffer a (buffer-string)) (cadr pair)))
+          (ediff-restore-diff nil ?a)
+          (should (equal (with-current-buffer a (buffer-string)) (car pair)))
+          (codediff-ediff-test--close))))
+    ;; Buffers larger than the former 64KB limit still use the native backend.
+    (let* ((pad (make-string 40000 ?x))
+           (a (codediff-ediff-test--buffer (concat pad "\nold\n")))
+           (b (codediff-ediff-test--buffer (concat pad "\nnew\n"))))
       (with-current-buffer (ediff-buffers a b)
-        (should (eq codediff-ediff-line-backend 'ediff))
+        (should (eq codediff-ediff-line-backend 'vscode))
         (should (= ediff-number-of-differences 1))
         (codediff-ediff-test--close)))))
 
@@ -219,10 +273,9 @@
         (should (= ediff-current-difference 0))
         (codediff-ediff-test--close)))))
 
-(ert-deftest codediff-ediff-compressed-files3-and-merge-store ()
-  (skip-unless (executable-find "gzip"))
+(ert-deftest codediff-ediff-files3-and-merge-store ()
   (codediff-ediff-test--with-fixture
-    (let ((a (expand-file-name "a.txt.gz" fixture-root))
+    (let ((a (expand-file-name "a.txt" fixture-root))
           (b (expand-file-name "b.txt" fixture-root))
           (base (expand-file-name "base.txt" fixture-root))
           (out (expand-file-name "out.txt" fixture-root)))

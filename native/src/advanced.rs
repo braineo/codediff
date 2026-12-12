@@ -186,29 +186,4 @@ mod tests {
         assert!(!diff("\u{85}abc", "abc", true).changes.is_empty());
         assert!(compute(&[], &[], &Options::default(), &AtomicBool::new(true)).is_err());
     }
-
-    /// Manual release timing benchmark. Excludes UTF-16 encoding and Emacs I/O.
-    #[test]
-    #[ignore]
-    fn advanced_timing() {
-        let cancel = AtomicBool::new(false);
-        for n in [200, 800, 1000, 10_000, 100_000, 500_000] {
-            let mut a = Vec::new();
-            for i in 0..n {
-                a.extend(format!("{i}: common line\n").encode_utf16());
-            }
-            let mut b = a.clone();
-            b[0] = b'X' as u16;
-            let mut times = [Duration::ZERO; 3];
-            for time in &mut times {
-                let start = Instant::now();
-                let result = compute(&a, &b, &Options::default(), &cancel).unwrap();
-                *time = start.elapsed();
-                assert_eq!(result.changes.len(), 1);
-                assert!(!result.hit_timeout);
-            }
-            times.sort();
-            eprintln!("{n} lines, {} total units, median {:?}", a.len() + b.len(), times[1]);
-        }
-    }
 }

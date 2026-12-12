@@ -74,24 +74,10 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
   "Face for collapsed resolved thread summaries."
   :group 'codediff)
 
-(defface codediff-comment-outdated
-  '((t :inherit warning :weight bold))
-  "Face for the outdated badge on drifted comments."
-  :group 'codediff)
-
 (cl-defstruct codediff-comment--state
-  file root data mtime overlays expanded check-time)
+  file root data mtime overlays expanded positions check-time)
 
-(defvar codediff-comment--blob-cache (make-hash-table :test #'equal)
-  "Cache mapping Git blob hashes to decoded text strings.")
-
-(defvar codediff-comment--map-cache (make-hash-table :test #'equal)
-  "Cache mapping (OLD-BLOB . NEW-BLOB) to diff change vectors.")
-
-(defvar-local codediff-comment--tick-hash nil
-  "Cons of (MODIFIED-TICK . BLOB-HASH) cached per buffer.")
-
-;;;; Git & blob helpers
+;;;; Git helper
 
 (defun codediff-comment--git (dir &rest args)
   "Run git with ARGS in DIR; return trimmed stdout on success or nil."
@@ -100,50 +86,6 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
       (with-temp-buffer
         (when (zerop (apply #'process-file "git" nil t nil args))
           (string-trim-right (buffer-string) "\r?\n"))))))
-
-(defun codediff-comment--blob-hash (text)
-  "Compute the Git-compatible blob SHA-1 hash of TEXT."
-  (let* ((bytes (encode-coding-string text 'utf-8-unix))
-         (header (encode-coding-string (format "blob %d\0" (length bytes)) 'binary)))
-    (secure-hash 'sha1 (concat header bytes))))
-
-(defun codediff-comment--buffer-blob (buf)
-  "Return the cached Git blob hash for BUF's current contents."
-  (with-current-buffer buf
-    (let ((tick (buffer-chars-modified-tick)))
-      (if (and codediff-comment--tick-hash
-               (eql (car codediff-comment--tick-hash) tick))
-          (cdr codediff-comment--tick-hash)
-        (let ((hash (codediff-comment--blob-hash
-                     (buffer-substring-no-properties (point-min) (point-max)))))
-          (setq codediff-comment--tick-hash (cons tick hash))
-          hash)))))
-
-(defun codediff-comment--write-git-blob (root text)
-  "Store TEXT in Git's object database under ROOT; return non-nil on success."
-  (when (and root (file-directory-p root) (executable-find "git"))
-    (let ((default-directory (file-name-as-directory (expand-file-name root)))
-          (coding-system-for-write 'utf-8-unix))
-      (with-temp-buffer
-        (insert text)
-        (ignore-errors
-          (zerop (call-process-region (point-min) (point-max) "git" nil nil nil
-                                      "hash-object" "-w" "--stdin")))))))
-
-(defun codediff-comment--read-git-blob (root hash)
-  "Read Git blob HASH under ROOT, caching the result."
-  (when (and root (stringp hash) (> (length hash) 0))
-    (let ((cached (gethash hash codediff-comment--blob-cache 'missing)))
-      (if (not (eq cached 'missing))
-          cached
-        (let ((text (when (and (file-directory-p root) (executable-find "git"))
-                      (let ((default-directory (file-name-as-directory (expand-file-name root)))
-                            (coding-system-for-read 'utf-8-unix))
-                        (with-temp-buffer
-                          (when (zerop (process-file "git" nil t nil "cat-file" "blob" hash))
-                            (buffer-string)))))))
-          (puthash hash text codediff-comment--blob-cache)
-          text)))))
 
 ;;;; Session state & JSON persistence
 
@@ -306,11 +248,13 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
      ((null mtime)
       (when (codediff-comment--state-mtime st)
         (setf (codediff-comment--state-data st) nil
-              (codediff-comment--state-mtime st) nil)
+              (codediff-comment--state-mtime st) nil
+              (codediff-comment--state-positions st) nil)
         t))
      ((or force (not (equal mtime (codediff-comment--state-mtime st))))
       (setf (codediff-comment--state-data st) (codediff-comment--read-file file)
-            (codediff-comment--state-mtime st) mtime)
+            (codediff-comment--state-mtime st) mtime
+            (codediff-comment--state-positions st) nil)
       t)
      (t nil))))
 
@@ -331,6 +275,7 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
 (defun codediff-comment--modify (s fn)
   "Re-read S's JSON if changed, transform comments via FN, write back, and redraw."
   (let ((st (codediff-comment--state s)))
+    (codediff-comment--sync-positions s)
     (codediff-comment--load s)
     (let* ((file (or (codediff-comment--state-file st)
                      (user-error "No comment JSON file configured")))
@@ -341,72 +286,102 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
       (codediff-comment--render s t)
       (force-mode-line-update t))))
 
-;;;; Line-drift tracking
+;;;; Overlay-based line tracking
 
-(defun codediff-comment--changes-between (old-blob new-blob old-text new-text)
-  (let* ((key (cons old-blob new-blob))
-         (cached (gethash key codediff-comment--map-cache 'missing)))
-    (if (not (eq cached 'missing))
-        cached
-      (let* ((res (ignore-errors (codediff-compute old-text new-text '(:timeout 500))))
-             (changes (and res (plist-get res :changes))))
-        (puthash key changes codediff-comment--map-cache)
-        changes))))
+(defun codediff-comment--overlay-lines (ro)
+  "Return current 1-based inclusive (L1 . L2) tracked by range overlay RO."
+  (when-let* ((buf (overlay-buffer ro)))
+    (with-current-buffer buf
+      (save-restriction
+        (widen)
+        (let* ((beg (overlay-start ro))
+               (end (overlay-end ro))
+               (l1 (line-number-at-pos beg))
+               (l2 (cond
+                    ((<= end beg) l1)
+                    ((overlay-get ro 'codediff-comment-has-nl) (line-number-at-pos (1- end)))
+                    (t (line-number-at-pos end)))))
+          (cons l1 (max l1 l2)))))))
 
-(defun codediff-comment--map-range (changes l1 l2 max-line)
-  "Map 1-based inclusive [L1, L2] through CHANGES.
-Return (NEW-L1 NEW-L2 OUTDATED-P)."
-  (let* ((s0 (max 0 (1- l1)))
-         (e0 (max (1+ s0) l2))
-         (new-s s0)
-         (new-e e0)
-         (outdated nil))
-    (seq-doseq (c changes)
-      (pcase-let* ((`[,a0 ,a1 ,b0 ,b1] (plist-get c :lines))
-                   (diff (- (- b1 b0) (- a1 a0))))
-        (cond
-         ;; Strictly before [s0, e0), or pure insertion right at s0.
-         ((or (<= a1 s0) (and (= a0 a1) (= a0 s0)))
-          (cl-incf new-s diff)
-          (cl-incf new-e diff))
-         ;; Strictly after [s0, e0), including pure insertion right at e0.
-         ((>= a0 e0) nil)
-         ;; Pure insertion strictly inside [s0, e0).
-         ((= a0 a1)
-          (setq outdated t)
-          (cl-incf new-e diff))
-         ;; Modification or deletion overlaps [s0, e0).
-         (t
-          (setq outdated t)
-          (when (<= a0 s0) (setq new-s b0))
-          (if (<= a1 e0) (cl-incf new-e diff) (setq new-e b1))))))
-    (let* ((ns (max 1 (min max-line (1+ new-s))))
-           (ne (max ns (min max-line new-e))))
-      (list ns ne outdated))))
+(defun codediff-comment--sync-positions (s)
+  "Update S's tracked line ranges from live overlays; return non-nil if any moved."
+  (when-let* ((st (codediff--session-comments s)))
+    (let (changed)
+      (dolist (o (codediff-comment--state-overlays st))
+        (when-let* ((old (overlay-get o 'codediff-comment-lines))
+                    (cur (codediff-comment--overlay-lines o))
+                    ((not (equal cur old))))
+          (setq changed t)
+          (let ((id (overlay-get o 'codediff-comment-id)))
+            (setf (codediff-comment--state-positions st)
+                  (cons (cons id cur)
+                        (assoc-delete-all id (codediff-comment--state-positions st)))))))
+      changed)))
+
+(defun codediff-comment--sync (s)
+  "Sync overlay positions in S; re-render only when lines changed or missing."
+  (when-let* ((st (codediff--session-comments s)))
+    (when (or (codediff-comment--sync-positions s)
+              (and (> (length (codediff-comment--comments s)) 0)
+                   (null (codediff-comment--state-overlays st))))
+      (codediff-comment--render s))))
+
+(defun codediff-comment--drifted (s buf)
+  "Return alist of (ID . (L1 . L2)) for comments on BUF drifted from JSON."
+  (codediff-comment--sync-positions s)
+  (when-let* ((st (codediff--session-comments s))
+              (path (codediff-comment--doc-path s buf))
+              (positions (codediff-comment--state-positions st)))
+    (cl-loop for c across (codediff-comment--comments s)
+             for id = (gethash "id" c)
+             for cur = (and (equal (gethash "path" c) path)
+                            (cdr (assoc id positions)))
+             when (and cur (not (equal (vector (car cur) (cdr cur)) (gethash "lines" c))))
+             collect (cons id cur))))
+
+(defun codediff-comment--after-save ()
+  "Persist drifted comment line numbers for the saved buffer to JSON."
+  (let ((buf (current-buffer)))
+    (dolist (s codediff--sessions)
+      (when-let* (((memq buf (codediff--active s)))
+                  (drifted (codediff-comment--drifted s buf)))
+        (ignore-errors
+          (codediff-comment--modify
+           s
+           (lambda (comments)
+             (let* ((st (codediff-comment--state s))
+                    (pos (codediff-comment--state-positions st)))
+               (pcase-dolist (`(,id . (,l1 . ,l2)) drifted)
+                 (when-let* ((c (codediff-comment--find comments id)))
+                   (puthash "lines" (vector l1 l2) c))
+                 (setq pos (assoc-delete-all id pos)))
+               (setf (codediff-comment--state-positions st) pos))
+             comments)))))))
+
+(defun codediff-comment--before-revert ()
+  "Warn before reverting a buffer that has unsaved drifted comment lines."
+  (let ((buf (current-buffer)))
+    (dolist (s codediff--sessions)
+      (when-let* (((memq buf (codediff--active s)))
+                  (drifted (codediff-comment--drifted s buf)))
+        (message "codediff: %d comment(s) on %s have unsaved drifted line numbers; save buffer to persist"
+                 (length drifted) (buffer-name buf))))))
 
 (defun codediff-comment--locate (s buf comment)
-  "Locate COMMENT in BUF.  Return (L1 L2 OUTDATED-P) or nil."
-  (let ((lines (gethash "lines" comment)))
-    (when (and (vectorp lines) (= (length lines) 2)
-               (integerp (aref lines 0)) (integerp (aref lines 1)))
-      (let* ((l1 (max 1 (aref lines 0)))
-             (l2 (max l1 (aref lines 1)))
-             (max-line (with-current-buffer buf
-                         (max 1 (line-number-at-pos (point-max)))))
-             (old-blob (gethash "blob" comment))
-             (cur-blob (codediff-comment--buffer-blob buf)))
-        (if (or (null old-blob) (eq old-blob :null) (equal old-blob cur-blob))
-            (list (min l1 max-line) (min l2 max-line) nil)
-          (let* ((root (codediff-comment--state-root (codediff-comment--state s)))
-                 (old-text (codediff-comment--read-git-blob root old-blob))
-                 (changes (and old-text
-                               (codediff-comment--changes-between
-                                old-blob cur-blob old-text
-                                (with-current-buffer buf
-                                  (buffer-substring-no-properties (point-min) (point-max)))))))
-            (if changes
-                (codediff-comment--map-range changes l1 l2 max-line)
-              (list (min l1 max-line) (min l2 max-line) t))))))))
+  "Locate COMMENT in BUF.  Return (L1 L2) or nil."
+  (let* ((st (codediff--session-comments s))
+         (lines (gethash "lines" comment))
+         (pair (or (and st (cdr (assoc (gethash "id" comment)
+                                       (codediff-comment--state-positions st))))
+                   (and (vectorp lines) (= (length lines) 2)
+                        (integerp (aref lines 0)) (integerp (aref lines 1))
+                        (cons (aref lines 0) (aref lines 1))))))
+    (when pair
+      (let* ((max-line (with-current-buffer buf
+                         (max 1 (save-restriction (widen) (line-number-at-pos (point-max))))))
+             (l1 (max 1 (min max-line (car pair))))
+             (l2 (max l1 (min max-line (cdr pair)))))
+        (list l1 l2)))))
 
 ;;;; Overlay rendering
 
@@ -418,7 +393,7 @@ Return (NEW-L1 NEW-L2 OUTDATED-P)."
       (cdr override)
     (not (codediff-comment--resolved-p comment))))
 
-(defun codediff-comment--format-card (comment l1 l2 outdated expanded &optional trailing-nl)
+(defun codediff-comment--format-card (comment l1 l2 expanded &optional trailing-nl)
   "Format COMMENT as a propertized card string.
 When TRAILING-NL is non-nil, end with a newline (for `before-string');
 otherwise start with a newline (for `after-string' at EOF)."
@@ -430,18 +405,14 @@ otherwise start with a newline (for `after-string' at EOF)."
          (range-str (codediff-comment--range-label l1 l2))
          (mark (if resolved (codediff-comment--glyph "✓" "v")
                  (codediff-comment--glyph "◆" "#")))
-         (badge (if outdated
-                    (concat " " (propertize "[outdated]" 'face 'codediff-comment-outdated))
-                  ""))
          (content
           (if (not expanded)
               (let* ((first (codediff-comment--first-line body))
                      (summary (if (> (length first) 60) (concat (substring first 0 57) "…") first))
                      (rcount (if (> (length replies) 0) (format " (+%d)" (length replies)) ""))
                      (line (format "  %s %s %s%s: %s" mark author range-str rcount summary)))
-                (concat (propertize line 'face (if resolved 'codediff-comment-resolved
-                                                 'codediff-comment))
-                        badge))
+                (propertize line 'face (if resolved 'codediff-comment-resolved
+                                         'codediff-comment)))
             (let* ((top (codediff-comment--glyph "╭─" "+-"))
                    (bar (codediff-comment--glyph "│ " "| "))
                    (mid (codediff-comment--glyph "├─" "+-"))
@@ -455,8 +426,7 @@ otherwise start with a newline (for `after-string' at EOF)."
                                  (propertize (format " · %s · [%s]%s"
                                                      range-str id
                                                      (if resolved " · resolved" ""))
-                                             'face 'codediff-comment-meta)
-                                 badge)))))
+                                             'face 'codediff-comment-meta))))))
               (dolist (bl (split-string body "\n"))
                 (push (cons bar bl) entries))
               (seq-doseq (rep replies)
@@ -494,29 +464,33 @@ otherwise start with a newline (for `after-string' at EOF)."
                 (min (point-max) (1+ (line-end-position)))))))))
 
 (defun codediff-comment--render-one (s st w buf c)
-  "Return overlays for comment C in window W on BUF, or nil when hidden."
-  (let ((expanded (codediff-comment--expanded-p st c)))
-    (when (or expanded (not (codediff-comment--resolved-p c))
-              codediff-comment-show-resolved)
-      (when-let* ((loc (codediff-comment--locate s buf c)))
-        (pcase-let* ((`(,l1 ,l2 ,outdated) loc)
-                     (`(,start ,eol ,next) (codediff-comment--line-bounds buf l1 l2))
-                     (id (gethash "id" c))
-                     (after-nl (< eol next))
-                     (ro (make-overlay start next buf))
-                     (co (if after-nl (make-overlay next next buf)
-                           (make-overlay eol eol buf))))
-          (overlay-put ro 'window w)
-          (overlay-put ro 'priority 2)
-          (overlay-put ro 'codediff-comment-id id)
-          (overlay-put ro 'codediff-comment-lines (cons l1 l2))
-          (when expanded (overlay-put ro 'face 'codediff-comment-range))
+  "Return overlays for comment C in window W on BUF."
+  (when-let* ((loc (codediff-comment--locate s buf c)))
+    (pcase-let* ((`(,l1 ,l2) loc)
+                 (`(,start ,eol ,next) (codediff-comment--line-bounds buf l1 l2))
+                 (id (gethash "id" c))
+                 (expanded (codediff-comment--expanded-p st c))
+                 (visible (or expanded (not (codediff-comment--resolved-p c))
+                              codediff-comment-show-resolved))
+                 (after-nl (< eol next))
+                 (ro (make-overlay start next buf t nil)))
+      (overlay-put ro 'window w)
+      (overlay-put ro 'priority 2)
+      (overlay-put ro 'codediff-comment-id id)
+      (overlay-put ro 'codediff-comment-lines (cons l1 l2))
+      (overlay-put ro 'codediff-comment-has-nl after-nl)
+      (if (not visible)
+          (list ro)
+        (overlay-put ro 'codediff-comment-visible t)
+        (when expanded (overlay-put ro 'face 'codediff-comment-range))
+        (let ((co (if after-nl (make-overlay next next buf)
+                    (make-overlay eol eol buf))))
           (overlay-put co 'window w)
           (overlay-put co 'priority 10)
           (overlay-put co 'codediff-comment-id id)
           (overlay-put co 'codediff-comment-card t)
           (overlay-put co (if after-nl 'before-string 'after-string)
-                       (codediff-comment--format-card c l1 l2 outdated expanded after-nl))
+                       (codediff-comment--format-card c l1 l2 expanded after-nl))
           (list ro co))))))
 
 (defun codediff-comment--render (s &optional rebalance)
@@ -599,7 +573,8 @@ When REBALANCE is non-nil, reset tile heights for side-by-side alignment."
       (dolist (o (codediff-comment--state-overlays st))
         (when-let* (((overlay-buffer o))
                     ((eq (overlay-get o 'window) w))
-                    (bounds (overlay-get o 'codediff-comment-lines))
+                    ((overlay-get o 'codediff-comment-visible))
+                    (bounds (codediff-comment--overlay-lines o))
                     (id (overlay-get o 'codediff-comment-id))
                     ((<= (car bounds) line (cdr bounds))))
           (cl-pushnew id ids :test #'equal))))
@@ -672,10 +647,6 @@ Press \\`C-c C-c' to submit or \\`C-c C-k' to cancel.")
   (let* ((st (codediff-comment--state s))
          (root (codediff-comment--state-root st))
          (path (or (codediff-comment--doc-path s buf) (buffer-name buf)))
-         (text (with-current-buffer buf
-                 (buffer-substring-no-properties (point-min) (point-max))))
-         (blob (and (codediff-comment--write-git-blob root text)
-                    (codediff-comment--blob-hash text)))
          (author (codediff-comment--author root))
          created)
     (codediff-comment--modify
@@ -685,7 +656,6 @@ Press \\`C-c C-c' to submit or \\`C-c C-k' to cancel.")
          (puthash "id" (codediff-comment--new-id comments) c)
          (puthash "path" path c)
          (puthash "lines" (vector l1 l2) c)
-         (when blob (puthash "blob" blob c))
          (setq created c)
          (vconcat comments (vector c)))))
     (message "Added comment [%s] on %s %s"
@@ -798,11 +768,13 @@ With prefix argument ALL, toggle expanding all threads in this session."
         (setf (codediff-comment--state-expanded st)
               (cons (cons id next)
                     (assoc-delete-all id (codediff-comment--state-expanded st))))))
+    (codediff-comment--sync-positions s)
     (codediff-comment--render s t)))
 
 (defun codediff-comment--navigate (back)
   "Jump to the next (or previous if BACK) comment thread in this session."
   (let* ((s (codediff--get))
+         (_ (codediff-comment--sync-positions s))
          (windows (codediff--session-windows s))
          (cur-idx (or (cl-position (selected-window) windows) 0))
          (cur-line (line-number-at-pos (point)))
