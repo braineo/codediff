@@ -159,7 +159,7 @@ A zero-length run at the EOF sentinel takes no separator."
 (defun codediff-help ()
   "Show comparison shortcuts."
   (interactive)
-  (message "%s   n/p next/prev   </> copy   y orig   u restore   l layout   x pair   f fold   j move   c/r/X/D/o/N/P/J comment   g refresh   m merge   q quit"
+  (message "%s   n/p next/prev   </> copy   y orig   u restore   l layout   | pair   f fold   j move   c/r/x/d/o/N/P comment   g refresh   m merge   q quit"
            (codediff--prefix-label)))
 
 (defvar codediff-repeat-map (make-sparse-keymap)
@@ -169,7 +169,7 @@ A zero-length run at the EOF sentinel takes no separator."
                '(("n" codediff-next t) ("p" codediff-previous t)
                  (">" codediff-copy-right t) ("<" codediff-copy-left t)
                  ("y" codediff-copy-original t) ("u" codediff-restore t)
-                 ("l" codediff-cycle-layout t) ("x" codediff-other-pair t)
+                 ("l" codediff-cycle-layout t) ("|" codediff-other-pair t)
                  ("f" codediff-toggle-fold t) ("j" codediff-jump-move t)
                  ("g" codediff-refresh t)
                  ("h" codediff-help nil) ("q" codediff-quit nil)))

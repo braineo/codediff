@@ -106,7 +106,11 @@
       (unwind-protect
           (let ((s (codediff-ctest--wait (codediff-buffers a b))))
             (should (eq (key-binding (kbd "C-c v n")) #'codediff-next))
+            (should (eq (key-binding (kbd "C-c v |")) #'codediff-other-pair))
             (should (eq (key-binding (kbd "C-c v c")) #'codediff-comment-add))
+            (should (eq (key-binding (kbd "C-c v x")) #'codediff-comment-toggle-resolve))
+            (should (eq (key-binding (kbd "C-c v d")) #'codediff-comment-delete))
+            (should-not (key-binding (kbd "C-c v J")))
             ;; Dynamically change prefix via customize setter.
             (customize-set-variable 'codediff-command-prefix "C-c r")
             (should-not (key-binding (kbd "C-c v n")))

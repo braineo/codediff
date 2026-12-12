@@ -851,44 +851,16 @@ With prefix argument ALL, toggle expanding all threads in this session."
   (interactive)
   (codediff-comment--navigate t))
 
-;;;###autoload
-(defun codediff-comment-open-file (&optional choose)
-  "Visit the backing JSON review file for this session.
-With prefix argument CHOOSE, select a different JSON review file to attach."
-  (interactive "P")
-  (let* ((s (codediff--get))
-         (st (codediff-comment--state s)))
-    (if choose
-        (let ((file (expand-file-name
-                     (read-file-name "Attach review JSON: "
-                                     (file-name-directory (codediff-comment--state-file st))))))
-          (setf (codediff-comment--state-file st) file
-                (codediff-comment--state-data st) nil
-                (codediff-comment--state-mtime st) nil
-                (codediff-comment--state-expanded st) nil)
-          (codediff-comment--load s t)
-          (codediff-comment--render s t)
-          (force-mode-line-update t)
-          (message "Attached review JSON %s" file))
-      (let ((file (codediff-comment--state-file st)))
-        (unless (file-exists-p file)
-          (let ((data (or (codediff-comment--state-data st) [])))
-            (setf (codediff-comment--state-data st) data
-                  (codediff-comment--state-mtime st)
-                  (codediff-comment--write-file file data))))
-        (find-file-other-window file)))))
-
 ;;;; Keybindings & repeat-mode integration
 
 (pcase-dolist (`(,key ,cmd ,repeat)
                '(("c" codediff-comment-add nil)
                  ("r" codediff-comment-reply nil)
-                 ("X" codediff-comment-toggle-resolve t)
-                 ("D" codediff-comment-delete nil)
+                 ("x" codediff-comment-toggle-resolve t)
+                 ("d" codediff-comment-delete nil)
                  ("o" codediff-comment-toggle-expand t)
                  ("N" codediff-comment-next t)
-                 ("P" codediff-comment-previous t)
-                 ("J" codediff-comment-open-file nil)))
+                 ("P" codediff-comment-previous t)))
   (define-key codediff-command-map (kbd key) cmd)
   (when repeat
     (define-key codediff-repeat-map (kbd key) cmd)
