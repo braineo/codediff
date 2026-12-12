@@ -80,7 +80,7 @@ When nil, fall back to `git config user.name' and then `user-login-name'."
   :group 'codediff)
 
 (cl-defstruct codediff-comment--state
-  file root data mtime overlays expanded all-expanded check-time)
+  file root data mtime overlays expanded check-time)
 
 (defvar codediff-comment--blob-cache (make-hash-table :test #'equal)
   "Cache mapping Git blob hashes to decoded text strings.")
@@ -414,13 +414,9 @@ Return (NEW-L1 NEW-L2 OUTDATED-P)."
   (if (char-displayable-p (string-to-char unicode)) unicode ascii))
 
 (defun codediff-comment--expanded-p (st comment)
-  (let* ((all (codediff-comment--state-all-expanded st))
-         (override (assoc (gethash "id" comment) (codediff-comment--state-expanded st))))
-    (cond
-     ((eq all 'all) t)
-     ((eq all 'none) nil)
-     (override (cdr override))
-     (t (not (codediff-comment--resolved-p comment))))))
+  (if-let* ((override (assoc (gethash "id" comment) (codediff-comment--state-expanded st))))
+      (cdr override)
+    (not (codediff-comment--resolved-p comment))))
 
 (defun codediff-comment--format-card (comment l1 l2 outdated expanded &optional trailing-nl)
   "Format COMMENT as a propertized card string.
@@ -784,18 +780,25 @@ With prefix argument ALL, toggle expanding all threads in this session."
   (let* ((s (codediff--get))
          (st (codediff-comment--state s)))
     (if all
-        (let ((next (if (eq (codediff-comment--state-all-expanded st) 'all) 'none 'all)))
-          (setf (codediff-comment--state-all-expanded st) next
-                (codediff-comment--state-expanded st) nil)
-          (codediff-comment--render s t)
-          (message (if (eq next 'all) "Expanded all comments" "Collapsed all comments")))
+        (let* ((paths (cl-loop for w in (codediff--session-windows s)
+                               for p = (and (window-live-p w)
+                                            (codediff-comment--doc-path s (window-buffer w)))
+                               when p collect p))
+               (visible (seq-filter (lambda (c) (member (gethash "path" c) paths))
+                                    (codediff-comment--comments s)))
+               (next (if visible
+                         (not (cl-some (lambda (c) (codediff-comment--expanded-p st c)) visible))
+                       (user-error "No comments in this comparison"))))
+          (setf (codediff-comment--state-expanded st)
+                (mapcar (lambda (c) (cons (gethash "id" c) next)) visible))
+          (message (if next "Expanded all comments" "Collapsed all comments")))
       (let* ((c (codediff-comment--at-point s))
              (id (gethash "id" c))
-             (next (not (codediff-comment--expanded-p st c)))
-             (alist (assoc-delete-all id (codediff-comment--state-expanded st))))
-        (setf (codediff-comment--state-all-expanded st) nil
-              (codediff-comment--state-expanded st) (cons (cons id next) alist))
-        (codediff-comment--render s t)))))
+             (next (not (codediff-comment--expanded-p st c))))
+        (setf (codediff-comment--state-expanded st)
+              (cons (cons id next)
+                    (assoc-delete-all id (codediff-comment--state-expanded st))))))
+    (codediff-comment--render s t)))
 
 (defun codediff-comment--navigate (back)
   "Jump to the next (or previous if BACK) comment thread in this session."
@@ -862,8 +865,7 @@ With prefix argument CHOOSE, select a different JSON review file to attach."
           (setf (codediff-comment--state-file st) file
                 (codediff-comment--state-data st) nil
                 (codediff-comment--state-mtime st) nil
-                (codediff-comment--state-expanded st) nil
-                (codediff-comment--state-all-expanded st) nil)
+                (codediff-comment--state-expanded st) nil)
           (codediff-comment--load s t)
           (codediff-comment--render s t)
           (force-mode-line-update t)
