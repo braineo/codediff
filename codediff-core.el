@@ -115,6 +115,18 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
     (when-let* ((error (plist-get result :error))) (error "%s" error))
     result))
 
+(defun codediff--native (fn a b options)
+  "Call FN with texts A and B and OPTIONS, the way a module takes them.
+Emacs gives a module only Unicode text, so a character outside it (a raw
+byte of a file not valid in its encoding) is one U+FFFD, which keeps the
+offsets, when there is one."
+  (condition-case nil
+      (funcall fn a b options)
+    (rust-module-non-unicode-string
+     (cl-flet ((unicode (s) (replace-regexp-in-string
+                             "[\x110000-\x3fff7f\x3fff80-\x3fffff]" "\ufffd" s t t)))
+       (funcall fn (unicode a) (unicode b) options)))))
+
 (defun codediff-compute (original modified &optional options)
   "Synchronously compare LF strings ORIGINAL and MODIFIED.
 OPTIONS is a plist with :ignore_trim, :moves and :timeout (milliseconds).
@@ -124,7 +136,8 @@ offsets are zero based and end exclusive.  Interactive views use workers
 instead."
   (codediff--load)
   (codediff--decode
-   (codediff-native-compute original modified (codediff--options options))))
+   (codediff--native #'codediff-native-compute original modified
+                     (codediff--options options))))
 
 (cl-defstruct codediff--session
   windows buffers owner layout comments config previous snapshot
@@ -259,7 +272,8 @@ instead."
         (codediff--session-options s) (codediff--view-options s))
   (let ((texts (mapcar #'codediff--snapshot (codediff--active s))))
     (cl-loop for (a b) on texts while b do
-             (push (codediff-native-submit a b (codediff--session-options s))
+             (push (codediff--native #'codediff-native-submit a b
+                                     (codediff--session-options s))
                    (codediff--session-tickets s)))
     (setf (codediff--session-tickets s) (nreverse (codediff--session-tickets s)))))
 

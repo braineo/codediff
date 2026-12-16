@@ -155,6 +155,24 @@
       (should-error (codediff-copy-left) :type 'buffer-read-only)
       (codediff-quit))))
 
+(ert-deftest codediff-view-raw-bytes ()
+  ;; A file not valid in its encoding, a raw byte each such of its bytes.
+  (let ((raw (lambda (s) (decode-coding-string s 'utf-8))))
+    (codediff-test--with (list (funcall raw "\251 2003\nend")
+                               (funcall raw "\251 2004\nend"))
+      (let ((s (codediff-test--wait (codediff-buffers a b))))
+        (should (seq-some (lambda (o)
+                            (and (eq (overlay-get o 'face) 'codediff-added-text)
+                                 (equal (buffer-substring-no-properties
+                                         (overlay-start o) (overlay-end o))
+                                        "4")))
+                          (codediff--session-overlays s)))
+        (codediff-quit)))
+    (should (equal (plist-get (codediff-compute (funcall raw "\251a\n")
+                                                (funcall raw "\251b\n"))
+                              :changes)
+                   [(:lines [0 1 0 1] :inner [[1 2 1 2]])]))))
+
 (ert-deftest codediff-view-gaps-fold-and-restore ()
   (let ((lines (mapconcat #'number-to-string (number-sequence 1 60) "\n")))
     (codediff-test--with (list lines (concat "extra\n" lines "\ntail"))
