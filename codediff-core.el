@@ -95,15 +95,25 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
   :type 'string)
 
 (defun codediff--module-asset ()
-  "Return the name of the prebuilt module for this system."
+  "Return the name of the prebuilt module for this system, as released."
   (let ((arch (pcase (car (split-string system-configuration "-"))
-                ((or "aarch64" "arm64") "aarch64")
-                ("x86_64" "x86_64")))
-        (os (pcase system-type ('gnu/linux "linux") ('darwin "macos"))))
-    (unless (and arch os (not (equal (list arch os) '("x86_64" "macos"))))
+                ("amd64" "x86_64") ("arm64" "aarch64") (arch arch)))
+        (os (pcase system-type
+              ('darwin "macos")
+              ('windows-nt "windows")
+              ;; musl cannot load glibc modules.
+              ('gnu/linux (if (string-match-p "-musl" system-configuration)
+                              "linux-musl"
+                            "linux")))))
+    (unless (and os (member arch '("x86_64" "aarch64")))
       (user-error "No prebuilt codediff module for %s; build with make in %s"
                   system-configuration codediff--directory))
-    (format "libcodediff_native-%s-%s%s" arch os (if (equal os "macos") ".dylib" ".so"))))
+    (format "codediff-module-%s-%s%s" arch os module-file-suffix)))
+
+(defun codediff--module-name ()
+  "Return the file name of the module, as built."
+  (concat (unless (eq system-type 'windows-nt) "lib")
+          "codediff_native" module-file-suffix))
 
 ;;;###autoload
 (defun codediff-download-module ()
@@ -113,8 +123,7 @@ It is checked against the checksum published with it.  Return its file."
   (require 'url)
   (let* ((asset (codediff--module-asset))
          (url (format "%s/v%s/%s" codediff-module-url codediff-module-version asset))
-         (file (expand-file-name (concat "libcodediff_native" module-file-suffix)
-                                 codediff--directory))
+         (file (expand-file-name (codediff--module-name) codediff--directory))
          (temp (make-temp-file "codediff-module")))
     (unwind-protect
         (progn
@@ -139,8 +148,7 @@ It is checked against the checksum published with it.  Return its file."
   (unless (featurep 'codediff-native)
     (unless (and (fboundp 'module-load) module-file-suffix)
       (user-error "This build of Emacs lacks dynamic module support"))
-    (let* ((lib (concat (unless (eq system-type 'windows-nt) "lib")
-                        "codediff_native" module-file-suffix))
+    (let* ((lib (codediff--module-name))
            (file (or codediff-module
                      (seq-find #'file-readable-p
                                (list (expand-file-name lib codediff--directory)
