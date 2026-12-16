@@ -2,3 +2,4 @@
 *.eln
 .DS_Store
 /native/target/
+/libcodediff_native.*

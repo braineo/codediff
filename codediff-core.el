@@ -86,6 +86,55 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
 (declare-function codediff-native-compute "codediff-native" (a b options))
 (autoload 'codediff-ediff-mode "codediff-ediff" nil t)
 
+(defconst codediff-module-version "0.1.4"
+  "Release whose prebuilt module this Lisp talks to.")
+
+(defcustom codediff-module-url
+  "https://github.com/braineo/codediff/releases/download"
+  "Where the releases of prebuilt modules are."
+  :type 'string)
+
+(defun codediff--module-asset ()
+  "Return the name of the prebuilt module for this system."
+  (let ((arch (pcase (car (split-string system-configuration "-"))
+                ((or "aarch64" "arm64") "aarch64")
+                ("x86_64" "x86_64")))
+        (os (pcase system-type ('gnu/linux "linux") ('darwin "macos"))))
+    (unless (and arch os (not (equal (list arch os) '("x86_64" "macos"))))
+      (user-error "No prebuilt codediff module for %s; build with make in %s"
+                  system-configuration codediff--directory))
+    (format "libcodediff_native-%s-%s%s" arch os (if (equal os "macos") ".dylib" ".so"))))
+
+;;;###autoload
+(defun codediff-download-module ()
+  "Download the prebuilt module of `codediff-module-version' into the package.
+It is checked against the checksum published with it.  Return its file."
+  (interactive)
+  (require 'url)
+  (let* ((asset (codediff--module-asset))
+         (url (format "%s/v%s/%s" codediff-module-url codediff-module-version asset))
+         (file (expand-file-name (concat "libcodediff_native" module-file-suffix)
+                                 codediff--directory))
+         (temp (make-temp-file "codediff-module")))
+    (unwind-protect
+        (progn
+          (message "Downloading %s..." url)
+          (url-copy-file (concat url ".sha256") temp t)
+          (let ((sum (car (split-string (with-temp-buffer
+                                          (insert-file-contents temp)
+                                          (buffer-string))))))
+            (url-copy-file url temp t)
+            (unless (equal sum (with-temp-buffer
+                                 (set-buffer-multibyte nil)
+                                 (insert-file-contents-literally temp)
+                                 (secure-hash 'sha256 (current-buffer))))
+              (error "The module downloaded does not match its checksum"))
+            (rename-file temp file t)
+            (message "Installed %s%s" file
+                     (if (featurep 'codediff-native) "; restart Emacs to use it" ""))))
+      (when (file-exists-p temp) (delete-file temp)))
+    file))
+
 (defun codediff--load ()
   (unless (featurep 'codediff-native)
     (unless (and (fboundp 'module-load) module-file-suffix)
@@ -98,7 +147,12 @@ Accepts a `kbd' string such as \"C-c r\" or a key sequence vector."
                                      (expand-file-name (concat "native/target/release/" lib)
                                                        codediff--directory))))))
       (unless (and file (file-readable-p file))
-        (user-error "Build codediff with make in %s" codediff--directory))
+        (setq file
+              (if (and (not noninteractive)
+                       (yes-or-no-p "Download codediff's prebuilt native module? "))
+                  (codediff-download-module)
+                (user-error "Run M-x codediff-download-module, or make in %s"
+                            codediff--directory))))
       (module-load file))))
 
 (defun codediff--options (&optional options ui)

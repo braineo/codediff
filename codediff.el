@@ -1,6 +1,6 @@
 ;;; codediff.el --- Editable VS Code comparisons for Emacs -*- lexical-binding: t; -*-
 
-;; Version: 0.1.3
+;; Version: 0.1.4
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: tools, vc, diff
 ;; SPDX-License-Identifier: GPL-3.0-or-later
